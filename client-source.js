@@ -1,6 +1,6 @@
 import { installChatActivity } from './activity.mjs';
-import { compactNumber, compactDuration, compactMoney, modelFamily, liveOutputThroughput, sessionTiming } from './ui-format.mjs';
-import { metricCopy, metricDetail, popoverPosition } from './metric-details.mjs';
+import { compactNumber, compactDuration, compactMoney, modelFamily, liveOutputThroughput, sessionTiming, conversationRequest } from './ui-format.mjs';
+import { metricCopy, metricDetail, popoverPosition, reportedMetricUsage } from './metric-details.mjs';
 import { recentSessionStyles, sessionRecency, observeRecentStops } from './session-recency.mjs';
 import { installModelSettings } from './model-settings-ui.mjs';
 import { parsePriceDraft, patchPriceRule, appendPriceRules } from './price-editor.mjs';
@@ -59,7 +59,7 @@ window.__ModuleLoader__.load({
           let stopped=false;let pollTimer;let lastReport=0;
           activity=installChatActivity(ctx.locale,{onDiagnostic:value=>{
             if(stopped||Date.now()-lastReport<5000)return;lastReport=Date.now();
-            call('client-report',{runtime:{...value,build:'atelier-1.7.0'}}).catch(error=>console.error('[atelier] client diagnostic:',error));
+            call('client-report',{runtime:{...value,build:'atelier-1.7.1'}}).catch(error=>console.error('[atelier] client diagnostic:',error));
           }});
           async function refreshDisplay(){
             try{const display=await call('display');if(!stopped){activity.configure(display);updateSidebar(display);}}catch(error){console.error('[atelier] display settings:',error);}
@@ -79,7 +79,7 @@ window.__ModuleLoader__.load({
           const[stop,setStop]=React.useState(null);const hotRef=React.useRef(new Set());hotRef.current=new Set(options.snap?Object.values(summaries??{}).filter(row=>sessionRecency(row,now).hot).map(row=>row.id):[]);
           React.useEffect(()=>observeRecentStops(document,()=>hotRef.current,setStop),[]);
           const result=React.useMemo(()=>recentSessionStyles(Object.values(summaries??{}),now,options,stop),[summaries,now,options,stop]);
-          React.useEffect(()=>{call('client-report',{runtime:{build:'atelier-1.7.0',sidebar:{recent:result.recent,hot:result.hot,marks:options.marks,snap:options.snap,mode:result.mode}}}).catch(error=>console.error('[atelier] sidebar diagnostic:',error));},[result.recent,result.hot,options]);
+          React.useEffect(()=>{call('client-report',{runtime:{build:'atelier-1.7.1',sidebar:{recent:result.recent,hot:result.hot,marks:options.marks,snap:options.snap,mode:result.mode}}}).catch(error=>console.error('[atelier] sidebar diagnostic:',error));},[result.recent,result.hot,options]);
           return h('style',{'data-atelier-sidebar':'recent-v1'},result.css);
         }
         function ActivityMonitor(props){
@@ -161,29 +161,40 @@ window.__ModuleLoader__.load({
         }
         function Status(props) {
           const t=useT();const {value,error,stats,running,now,liveSpeed}=useStatus(props);
-          const last=value?.live?.[0]??value?.last;const liveRecord=running?(liveSpeed?.live??value?.live??[]).filter(row=>row.purpose==null||row.purpose==='conversation').sort((a,b)=>(b.startedAt??0)-(a.startedAt??0))[0]:null;const liveRate=liveOutputThroughput(liveRecord,liveSpeed?liveSpeed.sampledAt+Math.max(0,now-liveSpeed.receivedAt):now);const speed=liveRate?{...liveRate,model:liveRecord.model,provider:liveRecord.provider}:value?.speed??null;
+          const loadState=error?(value?'stale':'error'):value?'ready':'loading';
+          const last=value&&Object.hasOwn(value,'lastCompleted')?value.lastCompleted:conversationRequest(value?.last,true)?value.last:null;
+          const clockLive=liveSpeed?.live;
+          const current=running?((Array.isArray(clockLive)&&clockLive.every(row=>Object.hasOwn(row,'firstChunkAt'))?clockLive:value?.live??[])
+            .filter(row=>conversationRequest(row,false)).sort((a,b)=>b.startedAt-a.startedAt)[0]??null):null;
+          const liveRecord=running?(liveSpeed?.live??value?.live??[]).filter(row=>conversationRequest(row,false)).sort((a,b)=>b.startedAt-a.startedAt)[0]:null;
+          const liveRate=liveOutputThroughput(liveRecord,liveSpeed?liveSpeed.sampledAt+Math.max(0,now-liveSpeed.receivedAt):now);
+          const speed=liveRate?{...liveRate,model:liveRecord.model,provider:liveRecord.provider}:value?.speed??null;
           const model=stats?.model||last?.model||t('unavailable');const provider=stats?.provider||last?.provider||'—';
-          const timing=sessionTiming(stats??{},running,now);const elapsed=timing.turnMs;
-          const thought=(last?.purpose==='conversation'&&last.reasoningStartedAt!=null?last:null)??value?.thought??null;const reasoning=thought?.reasoningStartedAt!=null?(thought.reasoningEndedAt??now)-thought.reasoningStartedAt:null;
-          const usage=stats?.usage??{};const full=n=>Number(n??0).toLocaleString();
-          const costs=costLabel(value?.cost,t);
+          const timing=sessionTiming(stats??{},running,now);
+          const elapsed=stats&&(stats.turns!==0||running)?timing.turnMs:null;
+          const totalElapsed=elapsed===null?null:timing.totalMs;
+          const thought=(current?.reasoningStartedAt!=null?current:null)??value?.thought??last;
+          const reasoning=thought?.reasoningStartedAt!=null?(thought.reasoningEndedAt??thought.endedAt??(thought.state==='streaming'?now:NaN))-thought.reasoningStartedAt:null;
+          const usage=Object.fromEntries(['inputTokens','outputTokens','cacheReadTokens'].map(key=>[key,reportedMetricUsage(stats,key)]));
+          const full=n=>n==null?t(loadState==='loading'?'metricLoading':loadState==='error'?'metricReadFailed':last||stats?.attempts>0?'metricUnreported':'metricEmpty'):`${n.toLocaleString()} tokens`;
+          const costs=value?.cost&&(Object.keys(value.cost.totals??{}).length||value.cost.unknown>0)?costLabel(value.cost,t):'—';
           const [opened,setOpened]=React.useState(null);const popoverId=React.useId();const openedRef=React.useRef(null);openedRef.current=opened;
           const closeDetails=React.useCallback((restoreFocus=false)=>{const current=openedRef.current;setOpened(null);if(restoreFocus&&current?.anchor?.isConnected)current.anchor.focus({preventScroll:true});},[]);
           const openDetails=kind=>event=>{const anchor=event.currentTarget;setOpened(current=>current?.kind===kind?null:{kind,anchor});};
-          const detail=opened?metricDetail(opened.kind,{stats,last:opened.kind==='thought'?thought:last,speed,cost:value?.cost,cache:value?.cache,running,now},t):null;
+          const detail=opened?metricDetail(opened.kind,{stats,last:opened.kind==='thought'?thought:last,current,speed,cost:value?.cost,cache:value?.cache,loadState,running,now},t):null;
           React.useEffect(()=>{setOpened(null);},[props.sessionId]);
           const clickable=kind=>({onClick:openDetails(kind),expanded:opened?.kind===kind,controls:popoverId});
           React.useEffect(()=>{
-            call('client-report',{runtime:{build:'atelier-1.7.0',footer:{mode:'metrics-only',iconCount:8,speed:speed?.label??'—',family:modelFamily(model),model,input:compactNumber(usage.inputTokens),output:compactNumber(usage.outputTokens),cache:compactNumber(usage.cacheReadTokens),elapsed:compactDuration(elapsed),cost:costs,animation:modelFamily(model)==='gpt'?'orbital':'model-icon',clickable:true,popoverKind:opened?.kind??'',popoverNative:typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype.showPopover==='function'}}}).catch(error=>console.error('[atelier] footer diagnostic:',error));
+            call('client-report',{runtime:{build:'atelier-1.7.1',footer:{mode:'metrics-only',iconCount:8,speed:speed?.label??'—',family:modelFamily(model),model,input:compactNumber(usage.inputTokens),output:compactNumber(usage.outputTokens),cache:compactNumber(usage.cacheReadTokens),elapsed:compactDuration(elapsed),cost:costs,animation:modelFamily(model)==='gpt'?'orbital':'model-icon',clickable:true,popoverKind:opened?.kind??'',popoverNative:typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype.showPopover==='function'}}}).catch(error=>console.error('[atelier] footer diagnostic:',error));
           },[model,usage.inputTokens,usage.outputTokens,usage.cacheReadTokens,running,costs,speed?.label,opened?.kind]);
           return h('div',{className:'atelier atelier-dock','data-atelier-footer':'metrics-only','data-model-family':modelFamily(model)},
             h('button',{type:'button',className:'atelier-cell model','data-metric-tip':`${t('model')}: ${model}`,'aria-label':`${t('model')}: ${model}, ${provider}`,'aria-haspopup':'dialog','aria-expanded':opened?.kind==='model','aria-controls':opened?.kind==='model'?popoverId:undefined,onClick:openDetails('model')},h(ModelGlyph,{model,running}),h('span',{className:'atelier-value'},model),h('span',{className:'atelier-provider'},provider)),
-            h(Metric,{kind:'clock',...clickable('clock'),label:t('elapsed'),value:`${t('elapsed')} ${seconds(elapsed)} · ${t('totalElapsed')} ${seconds(timing.totalMs)}`,full:`${t('elapsed')}: ${seconds(elapsed)}\n${t('totalElapsed')}: ${seconds(timing.totalMs)}`}),
+            h(Metric,{kind:'clock',...clickable('clock'),label:t('elapsed'),value:`${t('elapsed')} ${seconds(elapsed)} · ${t('totalElapsed')} ${seconds(totalElapsed)}`,full:`${t('elapsed')}: ${seconds(elapsed)}\n${t('totalElapsed')}: ${seconds(totalElapsed)}`}),
             h(Metric,{kind:'thought',...clickable('thought'),label:t('reasoning'),value:reasoning===null?'—':seconds(reasoning),full:reasoning===null?t('noReasoning'):`${t('reasoning')}: ${seconds(reasoning)}`}),
-            h(Metric,{kind:'input',...clickable('input'),label:t('input'),value:number(usage.inputTokens),full:`${t('input')}: ${full(usage.inputTokens)} tokens`}),
-            h(Metric,{kind:'output',...clickable('output'),label:t('output'),value:number(usage.outputTokens),full:`${t('output')}: ${full(usage.outputTokens)} tokens`}),
+            h(Metric,{kind:'input',...clickable('input'),label:t('input'),value:number(usage.inputTokens),full:`${t('input')}: ${full(usage.inputTokens)}`}),
+            h(Metric,{kind:'output',...clickable('output'),label:t('output'),value:number(usage.outputTokens),full:`${t('output')}: ${full(usage.outputTokens)}`}),
             h(Metric,{kind:'speed',...clickable('speed'),label:t('speed'),value:speed?.label??'—',full:`${t('speed')}: ${speed?.label??'—'}\n${t(speed?.estimated?'detailLiveSpeed':'detailSpeed')}`}),
-            h(Metric,{kind:'cache',...clickable('cache'),label:t('cache'),value:number(usage.cacheReadTokens),full:`${t('cache')}: ${full(usage.cacheReadTokens)} tokens`}),
+            h(Metric,{kind:'cache',...clickable('cache'),label:t('cache'),value:number(usage.cacheReadTokens),full:`${t('cache')}: ${full(usage.cacheReadTokens)}`}),
             h(Metric,{kind:'cost',...clickable('cost'),label:t('cost'),value:`API ${costs}`,full:`${t('cost')}: ${costs}\n${value?.cost?.basis??''}\n${(value?.cost?.sources??[]).join('\n')}${value?.cost?.unknown?`\n${value.cost.unknown} requests have no verified price`:''}`}),
             error&&h('span',{className:'atelier-error',role:'status',title:error},'!'),
             detail&&h(MetricPopover,{key:detail.kind,detail,anchor:opened.anchor,id:popoverId,onClose:closeDetails,t}),
@@ -333,7 +344,7 @@ window.__ModuleLoader__.load({
             };
             const schedule=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(update);};const resize=new ResizeObserver(schedule);resize.observe(card);resize.observe(dock);const mutation=new MutationObserver(schedule);mutation.observe(node,{childList:true,characterData:true,subtree:true});document.fonts?.ready.then(schedule);schedule();return()=>{disposed=true;resize.disconnect();mutation.disconnect();cancelAnimationFrame(frame);};
           },[]);
-          return h('div',{ref,className:'atelier-footer-container',...Object.fromEntries(['model','input','cache','output','cost','thought'].map(kind=>['data-hide-'+kind,hidden.includes(kind)?'true':undefined]))},h('style',null,css),h(Status,props));
+          return h('div',{ref,className:'atelier-footer-container',...Object.fromEntries(['model','input','cache','output','cost','thought'].map(kind=>['data-hide-'+kind,hidden.includes(kind)?'true':undefined]))},h('style',null,css),h(Status,{...props,key:props.sessionId}));
         }
         function View(props){return h(React.Fragment,null,h('style',null,css+'\n[data-conversation-content]:has([data-atelier-view="workbench"]) > [data-width-handle]{display:none!important;pointer-events:none!important}'),h('div',{'data-atelier-view':'workbench',style:{display:'contents'}},h(Page,props)));}
         ctx.slots.inject('sidebar.session.row.leading',()=>ctx.slots.register({name:'sidebar.session.row.leading',id:'atelier-recent-dot',order:20},RecentSessionDot));

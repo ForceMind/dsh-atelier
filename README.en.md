@@ -18,6 +18,12 @@
 - **Integration navigation:** links and dependency explanations only, not a completed Suite or replacement for the upstream plugins.
 - **One Host operation path:** the UI, `/atelier` and the `atelier` agent tool use the same settings and log operations.
 
+## 1.7.1 candidate (unreleased)
+
+- The timing panel uses the latest normally completed conversation request, with a separate row for a request in progress or waiting for its first chunk. Missing fields are not counted as zero.
+- Automatic reply suggestions may stay silent. At an agreed review checkpoint they can offer a scoped acceptance; progress reports do not need a reply. Tab fills the composer without sending. Optional cross-session style preferences are off by default and can be inspected or cleared.
+- This is a standalone workbench update, not a Suite release. The public installation instructions below still point to 1.7.0.
+
 ## What's new in 1.7.0
 
 This documentation describes **1.7.0**. npm, GitHub Releases and marketplace indexing are separate distribution channels; check their actual status. This release adds task-aware reply candidates with independent model selection and accept-only Tab, plus current-turn/session-running-time totals. Session total time excludes idle gaps between turns. Existing pricing evidence and cache limits remain documented in [price evidence](docs/price-evidence.md) and [cache diagnosis](docs/cache-diagnostics.md).

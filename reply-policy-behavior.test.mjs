@@ -1,0 +1,104 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {replyContext,readAutoCandidate,AUTO_DRAFT_PROMPT} from './reply-draft-context.mjs';
+const msg=(role,text,id)=>({id,role,source:{kind:role==='user'?'user':'model'},content:[{type:'text',text}]});
+function sample(user,reply,intent,target,text){const c=replyContext([msg('user',user,'u'),msg('assistant',reply,'a')]);const raw={kind:'candidate',intent,target,text,userId:1,userQuote:user,assistantId:2,assistantQuote:reply};return {c,raw,read:overrides=>readAutoCandidate(c,JSON.stringify({...raw,...overrides}))};}
+test('same report: accept at step review, abstain at final-only review (Chinese and English)',()=>{
+ for(const [step,final,reply,target,words] of [
+ ['这项回读做好给我验收','整套做好，最后统一验收','模型回读已完成，请确认。','模型回读','这项通过。'],
+ ['Stop for my review after each step.','Review only at the end.','Model readback is complete and ready for review.','Model readback','Accepted.']]){
+   assert.deepEqual(sample(step,reply,'accept',target,words).read(),{intent:'accept',target,text:words});
+   assert.equal(sample(final,reply,'accept',target,words).read(),null);
+ }
+});
+test('remind only about an explicit missing deliverable and abstain for delivered, cancelled or ongoing work',()=>{
+ const user='修复后请给我复现步骤';const words='请补上复现步骤。';const check=reply=>sample(user,reply,'remind','复现步骤',words).read();
+ assert.ok(check('修复已完成。'));assert.equal(check('修复已完成。复现步骤：打开设置并刷新。'),null);assert.equal(check('正在整理。'),null);
+ assert.equal(sample('取消这项任务，不用再给我复现步骤','修好了。','remind','复现步骤',words).read(),null);
+ const e=sample('Please include the test steps.','The change is finished.','remind','test steps','Please share the test steps.');assert.ok(e.read());assert.equal(e.read({target:'new artifact'}),null);
+});
+test('a reminder cannot smuggle in another task and a status disclaimer is not authorization',()=>{
+  const r=sample('修好后请给我复现步骤','修复已完成。','remind','复现步骤','请补上复现步骤。');
+  assert.ok(r.read());
+  assert.equal(r.read({text:'请补上复现步骤，再重写所有页面。'}),null);
+  assert.equal(r.read({text:'请发我复现步骤并重写所有页面。'}),null);
+  for(const end of ['模型回读已完成，未部署，请验收。','模型回读已完成，请验收。尚未部署。'])assert.ok(sample('模型回读做好给我验收',end,'accept','模型回读','这项通过。').read());
+  for(const end of ['模型回读已完成，未部署，要部署吗？','模型回读已完成，未部署到生产，现在部署吗？'])assert.equal(sample('模型回读做好给我验收',end,'accept','模型回读','这项通过。').read(),null);
+});
+
+test('plan acceptance differs from delivery acceptance; do not manufacture authority or findings',()=>{
+ const a=sample('设计模型回读方案','模型回读方案已整理，是否按这个方案实施？','plan','模型回读','就按这个方案做。');assert.ok(a.read());
+ assert.equal(a.read({intent:'accept',text:'验收通过。'}),null);
+ assert.equal(sample('模型回读做好给我验收','模型回读测试失败，请确认。','accept','模型回读','验收通过。').read(),null);
+ assert.equal(sample('模型回读做好给我验收','模型回读已完成，可以推送吗？','accept','模型回读','通过。').read(),null);
+ assert.equal(a.read({text:'按这个方案推送到远端。'}),null);assert.equal(a.read({text:'我已经测试过了，就按这个方案做。'}),null);
+ assert.equal(a.read({text:a.raw.assistantQuote}),null);
+});
+test('boundaries may be repeated only as an answer, and optional next actions need user evidence',()=>{
+ const a=sample('先不要启动宿主','要启动宿主吗？','answer','启动宿主','先不要启动宿主。');assert.ok(a.read());assert.equal(a.read({text:'启动宿主。'}),null);
+ const b=sample('回读完成后等我确认，再继续模型设置','回读已完成，是否继续模型设置？','advance','模型设置','继续模型设置。');assert.ok(b.read());assert.equal(b.read({text:'继续另一个阶段。'}),null);
+});
+test('accept may cite older explicit review agreement, but never stale assistant evidence, clipped or spliced quotes',()=>{
+ const u='这项模型回读做完给我验收',a='模型回读已完成，请确认。';
+ const s=sample(u,a,'accept','模型回读','通过。');
+ for(const patch of [{assistantId:1},{assistantQuote:'不同的回执'},{userId:2},{userQuote:'没有说过'},{extra:true}])assert.equal(s.read(patch),null);
+ for(const raw of ['{"kind":"none"}','not json','```json\n{}\n```'])assert.equal(readAutoCandidate(s.c,raw),null);
+ const split={...msg('user',u,'u'),content:[{type:'text',text:'这项模型回读'},{type:'text',text:'做完给我验收'}]};
+ const ctx=replyContext([split,msg('assistant',a,'a')]);assert.equal(readAutoCandidate(ctx,JSON.stringify({...s.raw,userQuote:'这项模型回读\n做完给我验收'})),null);
+ assert.equal(sample(u,a+'x'.repeat(17000),'accept','模型回读','通过。').read({assistantQuote:a}),null);
+});
+test('provenance filtering, bounded agreement carry and explicit topic reset isolate tasks',()=>{
+ const old=msg('user','模型回读，最后我统一验收。','owner-id');const history=[old,...Array.from({length:16},(_,i)=>msg(i%2?'assistant':'user',i%2?'阶段汇报':'调整细节',String(i))),msg('assistant','模型回读已完成。','last')];
+ const c=replyContext(history);assert.equal(c.dialogue.some(row=>row.text===old.content[0].text),false);assert.equal(c.agreements[0].kind,'final-review');assert.equal(c.agreements[0].id,1);
+ const other=replyContext([...history,msg('user','新任务：做设置页面。','next')]);assert.deepEqual(other.agreements,[]);
+ const rejected=replyContext([{}, {...old,source:{kind:'runtime-context'}},{...old,source:{kind:'user',form:'recall'}},{...old,source:{}},{...msg('assistant','PRIVATE','x'),source:{kind:'tool'}}]);assert.deepEqual(rejected.dialogue,[]);
+});
+test('plan approval cannot smuggle in unrequested work or authorize permissions, even in a generic reply',()=>{
+ const s=sample('设计模型回读方案，最后我统一验收。','这是模型回读方案，是否按这个方案实施？','plan','模型回读','就按这个方案做，最后我统一验收。');
+ assert.ok(s.read());
+ for(const text of ['就按这个方案做，再把其他项目重写。','就按这个方案做并且改写所有逻辑。','先批准全部权限，再按这个方案做。','可以，就按这个方案做，临时开管理员权限。'])assert.equal(s.read({text}),null,text);
+ const u='Please design the readback plan.';
+ assert.ok(sample(u,'Readback plan ready. Shall I start?','plan','plan ready','Use this plan.').read());
+ for(const [a,t] of [['Readback plan ready. Should I grant administrator access?','Use this plan.'],['Readback plan ready. Shall I start?','Use this plan and notify the entire team.']])assert.equal(sample(u,a,'plan','plan ready',t).read(),null);
+});
+
+test('previous unresolved failure blocks acceptance until a specific repair is reported',()=>{
+ const user='这项模型回读做完给我验收', base=sample(user,'模型回读已完成，请验收。','accept','模型回读','通过。');
+ const check=last=>{const c=replyContext([msg('user',user,'u'),msg('assistant','模型回读失败。','a1'),msg('user','先把结果整理好。','u2'),msg('assistant',last,'a2')]);return readAutoCandidate(c,JSON.stringify({...base.raw,assistantId:4,assistantQuote:last}));};
+ assert.equal(check('模型回读已完成，请验收。'),null);
+ assert.equal(sample('这项模型回读做完给我验收','按钮布局已完成，请验收。','accept','模型回读','验收通过。').read(),null);
+ assert.ok(check('模型回读已修复，复测通过，请验收。'));
+});
+
+test('a repeated positive decision and subtraction of a negation cannot be offered as a new action',()=>{
+ const user='这项模型回读做完给我验收',reply='模型回读已完成，请验收。';
+ const base=sample(user,reply,'accept','模型回读','通过。');
+ const context=replyContext([msg('user',user,'u'),msg('assistant',reply,'a1'),msg('user','通过。','u2'),msg('assistant',reply,'a2')]);
+ assert.equal(readAutoCandidate(context,JSON.stringify({...base.raw,assistantId:4})),null);
+ assert.equal(sample('做好模型回读给我验收，不要继续改界面。',reply,'accept','模型回读','通过，继续改界面。').read(),null);
+});
+
+test('advance and answer cannot strip a prohibition or revive an instruction superseded by the user',()=>{
+ for(const [no,positive,ask,target] of [
+  ['不要继续模型回读','继续模型回读','是否继续模型回读？','模型回读'],
+  ['Do not continue model readback.','Continue model readback.','Should I continue model readback?','model readback']]){
+   for(const intent of ['advance','answer']){
+     assert.equal(sample(no,ask,intent,target,positive).read(),null);
+     const c=replyContext([msg('user',positive,'u1'),msg('assistant','OK.','a1'),msg('user',no,'u2'),msg('assistant',ask,'a2')]);
+     const candidate={kind:'candidate',intent,target,text:positive,userId:1,userQuote:positive,assistantId:4,assistantQuote:ask};
+     assert.equal(readAutoCandidate(c,JSON.stringify(candidate)),null);
+   }
+   assert.ok(sample(no,ask,'answer',target,no).read());
+ }
+});
+
+test('profile hints accept approved scene openers, not another scene’s opener',()=>{
+ const styles=[{intent:'advance',brevity:'short',opener:'go ahead'},{intent:'plan',brevity:'short',opener:'looks good'}];
+ assert.deepEqual(replyContext([],{styles}).style.profile,[styles[0],{intent:'plan',brevity:'short'}]);
+});
+
+test('style is scene-specific, excludes generated user IDs, and profile preferences cannot leak arbitrary strings',()=>{
+ const rows=[msg('user','就按这套方案做。','edited'),msg('assistant','好的。','x'),msg('user','通过。','generated')];
+ const c=replyContext(rows,{excludeStyleIds:new Set(['generated']),styles:[{intent:'accept',brevity:'short',opener:'PRIVATE PROJECT',raw:'SECRET'},{intent:'plan',brevity:'medium',opener:'可以'}]});
+ assert.deepEqual(c.style.local,[{intent:'plan',brevity:'short',opener:'就按这套'}]);assert.deepEqual(c.style.profile,[{intent:'accept',brevity:'short'},{intent:'plan',brevity:'medium',opener:'可以'}]);assert.ok(c.dialogue.some(row=>row.text==='通过。'));assert.doesNotMatch(JSON.stringify(c),/PRIVATE|SECRET|generated|edited/);assert.match(AUTO_DRAFT_PROMPT,/Silence is success/);
+});

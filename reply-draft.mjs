@@ -1,4 +1,5 @@
-import {REPLY_DRAFT_PROMPT,replyContext} from './reply-draft-context.mjs';
+import {AUTO_DRAFT_PROMPT,REPLY_DRAFT_PROMPT,readAutoCandidate,replyContext} from './reply-draft-context.mjs';
+import {createReplyFeedback} from './reply-feedback.mjs';
 const messageId = message => typeof message?.id === 'string' && message.id.trim() ? message.id : null;
 const hasReplyText = message => Array.isArray(message?.content)
  && message.content.some(block=>block?.type==='text'&&typeof block.text==='string'&&block.text.trim())
@@ -19,24 +20,31 @@ export function replySource(messages){
  return {id:last.id,text,provider:last.source.provider,model:last.source.model};
 }
 const sourceRoute=source=>source;
-export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourceRoute,timeoutMs=30000}){
- const pending=new Map(),automaticAttempts=new Map();
+export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourceRoute,readStyles=()=>[],onSample=()=>{},autoEnabled=()=>true,timeoutMs=30000}){
+ const pending=new Map(),automaticAttempts=new Map(),ledger=createReplyFeedback({onSample});
+ let closed=false;
+ const contextFor=(session,messages)=>replyContext(messages,{excludeStyleIds:ledger.excludeIds(session),styles:readStyles()});
  async function generate(sessionId,input={}){
   if(typeof sessionId!=='string'||!sessionId)throw Error('缺少会话ID');
   if(!input||typeof input!=='object'||Array.isArray(input))throw Error('草稿参数必须是对象');
   if(input.automatic!==undefined&&typeof input.automatic!=='boolean')throw Error('automatic must be boolean');
   if(input.sourceMessageId!==undefined&&(typeof input.sourceMessageId!=='string'||!input.sourceMessageId.trim()))throw Error('sourceMessageId must be a nonblank string');
   const agent=getAgent(sessionId);if(!agent||agent.status!=='idle')throw Error('请等待当前会话空闲后再生成草稿');
-  const messages=agent.session.deriveMessages(),source=replySource(messages),context=replyContext(messages),contextJson=JSON.stringify(context);
+  const session=agent.session,automatic=input.automatic===true;
+  if(closed||session.header?.parentSession||session.header?.origin==='subagent')throw Error('普通会话草稿不可用');
+  const messages=session.deriveMessages(),source=replySource(messages),context=contextFor(session,messages),contextJson=JSON.stringify(context);
+  const none=()=>({kind:'none',sourceMessageId:source.id,reasoningEffort:'low',sent:false});
   if(input.sourceMessageId!==undefined&&input.sourceMessageId!==source.id)throw Error('最近助手消息已变化，草稿请求已拒绝');
+  if(automatic&&!autoEnabled())return none();
   const attemptKey=JSON.stringify([sessionId,source.id]);
   if(input.automatic===true&&automaticAttempts.has(attemptKey))throw Error('此助手消息已尝试自动生成草稿（already-attempted），请手动重试');
   if(pending.has(sessionId))throw Error('本会话正在生成草稿');
   if(pending.size>=4)throw Error('草稿生成繁忙，请稍后重试');
   // Retain successes AND failures across UI refreshes; claim synchronously before any LLM call.
   if(input.automatic===true){automaticAttempts.set(attemptKey,true);if(automaticAttempts.size>500)automaticAttempts.delete(automaticAttempts.keys().next().value);}
+  if(automatic&&(!context.dialogue.some(row=>row.role==='user'&&!row.truncated)||context.dialogue.at(-1)?.id!==messages.length||context.dialogue.at(-1)?.truncated))return none();
   const controller=new AbortController();pending.set(sessionId,controller);
-  const assertCurrent=()=>{if(getAgent(sessionId)!==agent||agent.status!=='idle'||replySource(agent.session.deriveMessages()).id!==source.id||JSON.stringify(replyContext(agent.session.deriveMessages()))!==contextJson)throw Error('会话内容已变化，草稿已丢弃');};
+  const assertCurrent=()=>{if(closed||automatic&&!autoEnabled()||getAgent(sessionId)!==agent||agent.session!==session||agent.status!=='idle')throw Error('会话内容已变化，草稿已丢弃');const next=session.deriveMessages();if(replySource(next).id!==source.id||JSON.stringify(contextFor(session,next))!==contextJson)throw Error('会话内容已变化，草稿已丢弃');};
   const timer=setTimeout(()=>controller.abort(),timeoutMs);
   try{
    const llm=getLlm();if(!llm)throw Error('模型服务不可用');
@@ -51,19 +59,31 @@ export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourc
    if(prepared.config.reasoningEffort!=='low')throw Error('未能确认本次请求使用 low 思考档位');
    assertCurrent();
    if(controller.signal.aborted)throw Error('草稿生成已取消或超时');
-   let text='',stopped=false;
-   for await(const chunk of prepared.stream({...prepared.config,signal:controller.signal,system:REPLY_DRAFT_PROMPT,messages:[{role:'user',content:[{type:'text',text:'Recent dialogue for drafting the next USER message (JSON data):\n'+contextJson}]}]})){
+   let text='',stopped=false;const deltaBlocks=new Set();
+   for await(const chunk of prepared.stream({...prepared.config,signal:controller.signal,purpose:'atelier-reply-draft',system:automatic?AUTO_DRAFT_PROMPT:REPLY_DRAFT_PROMPT,messages:[{role:'user',content:[{type:'text',text:'Recent dialogue for drafting the next USER message (JSON data):\n'+contextJson}]}]})){
     if(controller.signal.aborted)throw Error('草稿生成已取消或超时');
     // Low may emit reasoning; never include those blocks in the reply draft.
     if(chunk.type==='reasoning-delta'||(chunk.type==='block-end'&&chunk.block?.type==='reasoning'))continue;
-    if(chunk.type==='tool-call-delta')throw Error('草稿请求意外返回工具调用');
-    if(chunk.type==='text-delta'){text+=chunk.text;if(text.length>2000)throw Error('草稿超出长度限制');}
+    if(stopped)throw Error('草稿结束后仍有输出');
+    if(chunk.type==='tool-call-delta'||chunk.blockType==='tool-call'||chunk.block?.type==='tool-call')throw Error('草稿请求意外返回工具调用');
+    if(chunk.type==='text-delta'){deltaBlocks.add(chunk.index);text+=chunk.text;}
+    else if(chunk.type==='block-end'&&chunk.block?.type==='text'&&!deltaBlocks.has(chunk.index))text+=chunk.block.text;
+    if(text.length>2048)throw Error('草稿超出长度限制');
     if(chunk.type==='finish'){if(chunk.reason.kind!=='stop')throw Error('草稿请求未正常完成：'+chunk.reason.kind);stopped=true;}
    }
-   if(!stopped||!text.trim())throw Error('模型未返回完整回复草稿');
+   controller.signal.throwIfAborted();
+   if(!stopped)throw Error('模型未返回完整回复草稿');
    assertCurrent();
-   return {text:text.trim(),sourceMessageId:source.id,provider:route.provider,model:route.model,reasoningEffort:'low',sent:false};
+   const base={sourceMessageId:source.id,provider:route.provider,model:route.model,reasoningEffort:'low',sent:false};
+    if(!automatic){if(!text.trim())return none();ledger.generated(session,source.id);return {...base,kind:'candidate',text:text.trim()};}
+    const c=readAutoCandidate(context,text);
+    if(!c||!readAutoCandidate(contextFor(session,session.deriveMessages()),text))return none();
+    // User evidence stays the same across repeated assistant progress reports;
+    // a new explicit user request gives the task a fresh scope.
+    const scope=messageId(messages.findLast(m=>m.role==='user'&&m.source?.kind==='user'));
+    if(!scope)return none();
+    const offerId=ledger.offer(session,source.id,scope,c);return offerId?{...base,kind:'candidate',intent:c.intent,offerId,text:c.text}:none();
   }finally{controller.abort();clearTimeout(timer);pending.delete(sessionId);}
  }
- return {generate,dispose(){for(const controller of pending.values())controller.abort();pending.clear();}};
+ return {generate,feedback(sessionId,input){const s=getAgent(sessionId)?.session;return !closed&&!!s&&ledger.feedback(s,input);},observed(session,m){if(!closed)ledger.observed(session,m);},committed(session,m){if(!closed)ledger.committed(session,m);},dispose(){closed=true;for(const controller of pending.values())controller.abort();pending.clear();}};
 }

@@ -2,6 +2,13 @@
 
 All notable public-release changes are documented here. Versions follow Semantic Versioning; the early DSH integration remains experimental.
 
+## [Unreleased] — standalone workbench
+
+- Request timing uses the latest normally completed conversation request, with a separate waiting-for-first-chunk / in-progress row for the current request. Metric details distinguish loading, no records, missing API fields, and read errors without treating missing usage as zero.
+- Automatic reply suggestions can abstain. They use the agreed review checkpoint and source evidence to suggest scoped acceptance, plan confirmation, an agreed next step, or a missing deliverable instead of echoing the last reply. Tab inserts but never sends.
+- Writing style adapts by scene. Optional cross-session preferences are off by default, viewable and clearable, and store only bounded aggregate style counts. Draft evidence is not copied into the Atelier request archive.
+- The standalone update does not change the frozen Suite input or replace BRE/dsh-context. Model quality and interactive acceptance are separate from offline validation.
+
 ## [1.7.0] - 2026-11-05
 
 ### Important defaults and compatibility

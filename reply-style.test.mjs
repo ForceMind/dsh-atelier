@@ -1,0 +1,94 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {normalizeStyleState,updateStyle,styleView,styleOperation} from './reply-style.mjs';
+
+const fresh=()=>styleOperation(undefined,'enable');
+const write=(s,intent,text)=>updateStyle(s,intent,text,{edited:true});
+const hints=s=>styleView(s).styles;
+
+test('style is opt-in; disable erases, clear retains the current switch, enable is idempotent',()=>{
+  const off=normalizeStyleState(null);
+  assert.deepEqual(off,{version:1,enabled:false,scenes:{}});
+  assert.deepEqual(styleView(updateStyle(off,'accept','验收通过。',{edited:true})),{enabled:false,styles:[]});
+  const learned=write(fresh(),'accept','验收通过。');
+  const before=structuredClone(learned);
+  assert.deepEqual(styleOperation(learned,'enable'),before);
+  assert.deepEqual(styleOperation(learned,'clear'),fresh());
+  assert.deepEqual(styleOperation(off,'clear'),off);
+  assert.deepEqual(styleOperation(learned,'disable'),off);
+  assert.deepEqual(styleOperation(styleOperation(learned,'disable'),'enable'),fresh());
+  assert.deepEqual(learned,before);
+  assert.throws(()=>styleOperation(learned,'export-all'),TypeError);
+});
+
+test('opted-in preferences survive a JSON round-trip but persist no original text or identifiers',()=>{
+  const privateText='通过，账户标记 PrivateMarker 和 /home/testing/private，只在本地记录测试结果。';
+  let s=fresh();
+  for(let i=0;i<3;i++)s=write(s,'accept',privateText);
+  s=write(s,'plan','SOUNDS GOOD, continue.');
+  s=write(s,'plan','Sounds good!');
+  const snapshot=JSON.stringify(s);
+  assert.doesNotMatch(snapshot,/PrivateMarker|testing|账户|continue/i);
+  assert.deepEqual(hints(JSON.parse(snapshot)),[
+    {intent:'plan',brevity:'short',opener:'sounds good'},
+    {intent:'accept',brevity:'medium',opener:'通过'},
+  ]);
+  assert.deepEqual(normalizeStyleState(JSON.parse(snapshot)),s);
+  const detached=normalizeStyleState(s); detached.scenes.accept.openers['通过']=0;
+  assert.equal(s.scenes.accept.openers['通过'],3);
+});
+
+test('unchanged sends cannot teach vocabulary and collectively cannot overpower one authored sample',()=>{
+  let s=fresh();
+  for(let i=0;i<3;i++)s=updateStyle(s,'advance','继续');
+  assert.deepEqual(hints(s),[]);
+  for(let i=0;i<500;i++)s=updateStyle(s,'advance','继续');
+  assert.deepEqual(hints(s),[{intent:'advance',brevity:'short'}]);
+  s=write(s,'advance','请先核对这些合成配置的有效范围，最后才进行整体复核。');
+  assert.deepEqual(hints(s),[{intent:'advance',brevity:'medium'}]);
+  assert.deepEqual(s.scenes.advance.openers,{});
+  assert.deepEqual(hints(updateStyle(fresh(),'answer','Only ship private-branch',{edited:'true'})),[]);
+});
+
+test('Chinese and English brevity boundaries; opener recognition needs actual prefix evidence',()=>{
+  for(const [line,bin] of [['字'.repeat(16),'short'],['字'.repeat(17),'medium'],['one two three four five six seven eight','short'],['one two three four five six seven eight nine','medium']]){
+    assert.equal(hints(write(fresh(),'answer',line))[0].brevity,bin);
+  }
+  const learn=line=>hints(write(write(fresh(),'plan',line),'plan',line))[0];
+  assert.equal(learn('ＯＫ，下一步').opener,'ok');
+  assert.equal(learn('okayish').opener,undefined);
+  assert.equal(learn('先看看是否可以').opener,undefined);
+  assert.equal(learn('就按这个计划做').opener,'就按这个');
+  assert.equal(hints(write(fresh(),'plan','就按这个计划做'))[0].opener,undefined);
+});
+
+test('normalization accepts only strict schema, known dimensions and bounded own numeric data',()=>{
+  const raw=JSON.parse('{"version":1,"enabled":true,"secret":"do-not-store","scenes":{"accept":{"written":{"short":100000,"medium":1234},"adopted":{"medium":-2},"openers":{"通过":500,"evil":"injected"}},"__proto__":{"bad":true},"private-intent":{}}}');
+  const normalized=normalizeStyleState(raw);
+  assert.deepEqual(normalized,{version:1,enabled:true,scenes:{accept:{written:{short:64},adopted:{},openers:{'通过':64}}}});
+  for(const enabled of [1,'true',false])assert.deepEqual(normalizeStyleState({...raw,enabled}),normalizeStyleState(null));
+  assert.deepEqual(normalizeStyleState({...raw,version:2}),normalizeStyleState(null));
+  assert.deepEqual(normalizeStyleState(Object.create(raw)),normalizeStyleState(null));
+  const hostile={version:1,enabled:true,get scenes(){throw Error('unexpected getter call');}};
+  assert.deepEqual(normalizeStyleState(hostile),fresh());
+  assert.deepEqual(hints({version:1,enabled:true,scenes:{accept:{adopted:{short:5},openers:{'通过':7}}}}),[{intent:'accept',brevity:'short'}]);
+  for(const line of [null,{},'P'.repeat(2049),'a\u0000b','。！？','   '])assert.deepEqual(write(fresh(),'plan',line),fresh());
+  assert.deepEqual(write(fresh(),'__proto__','ok'),fresh());
+});
+
+test('all five scenes remain bounded, update independently and retain recent evidence',()=>{
+  let s=fresh();
+  for(const intent of ['plan','accept','advance','remind','answer']){
+    for(let i=0;i<130;i++)s=write(s,intent,'好');
+    for(let i=0;i<130;i++)s=updateStyle(s,intent,'yes');
+  }
+  for(let i=0;i<130;i++)s=write(s,'remind','请核对这几项指标的取样范围，并把具体复现步骤也列出来。');
+  assert.deepEqual(hints(s).map(h=>h.brevity),['short','short','short','medium','short']);
+  for(const scene of Object.values(s.scenes)){
+    for(const bag of Object.values(scene)){
+      assert.ok(Object.values(bag).every(n=>Number.isSafeInteger(n)&&n>0));
+      assert.ok(Object.values(bag).reduce((a,b)=>a+b,0)<=64);
+    }
+  }
+  assert.ok(JSON.stringify(s).length<1500);
+});

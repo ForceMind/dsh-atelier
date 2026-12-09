@@ -332,7 +332,7 @@ export function initStats() {
     provider: '', model: '', contextWindow: null, phase: 'idle', tool: null, pendingTools: [],
     turn: 0, step: 0, turnStartedAt: null, turnElapsedMs: 0, totalTurnElapsedMs: 0,
     turns: 0, endedTurns: 0, completedTurns: 0, requests: 0, attempts: 0, responses: 0, failedAttempts: 0,
-    headers: 0, usage: emptyUsage(), cacheAccounting:{reported:0,missing:0,input:0,read:0}, lastUsage: null, byModel: [], unknownUsageResponses: 0,
+    headers: 0, usage: emptyUsage(), usageReported: {}, cacheAccounting:{reported:0,missing:0,input:0,read:0}, lastUsage: null, byModel: [], unknownUsageResponses: 0,
     lastSeq: -1, lastTime: null, lastTurnReason: null,
   };
 }
@@ -398,6 +398,9 @@ export function foldStats(state, event) {
       result.phase = Array.isArray(message.content) && message.content.some(block => block?.type === 'tool-call') ? 'tool' : 'responding';
       if (validUsage(data.usage) && validCount(data.usage.inputTokens) && validCount(data.usage.outputTokens)) {
         const usage = normalizeUsage(data.usage);
+        const reported={...current.usageReported};
+        for(const key of COUNTS)if(validCount(data.usage[key]))reported[key]=(reported[key]??0)+1;
+        result.usageReported=reported;
         const cache={...(current.cacheAccounting??{reported:0,missing:0,input:0,read:0})};if(own(data.usage,'cacheReadTokens')){cache.reported++;cache.input+=usage.inputTokens+usage.cacheReadTokens+usage.cacheWriteTokens;cache.read+=usage.cacheReadTokens;}else cache.missing++;result.cacheAccounting=cache;
         result.lastUsage = { provider, model, ...usage };
         result.usage = addUsage(current.usage, usage);

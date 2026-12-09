@@ -2,9 +2,10 @@ import Schema from '@deepseek-ai/schemastery';
 import { z } from 'zod';
 import {createModelManager} from './model-manager.mjs';
 import {REPLY_CONTEXT_POLICY} from './reply-draft-context.mjs';
+import {normalizeStyleState,styleOperation,styleView,updateStyle} from './reply-style.mjs';
 import {createReplyDraftService,initReplySource,foldReplySource} from './reply-draft.mjs';
 import { randomUUID } from 'node:crypto';
-import {outputThroughput} from './ui-format.mjs';
+import {conversationRequest,outputThroughput} from './ui-format.mjs';
 import {referencePriceBook,activePriceRules} from './price-book.mjs';
 import { PRICE_CATALOG } from './price-catalog.mjs';
 import {requestFingerprint,compareFingerprints,cacheUsage,cacheWindow,cacheDiagnosis} from './cache-diagnostics.mjs';
@@ -27,7 +28,7 @@ export async function apply(ctx, config) {
   if (!config.enabled) return;
   const domain = await ctx.storageDomain.open({
     name: 'dsh_atelier_v1', version: 1, layout: 'per-record',
-    global: { schema: z.object({settings: z.unknown(), revision: z.number()}), initial: {settings: DEFAULT_SETTINGS, revision: 0} },
+    global: { schema: z.object({settings: z.unknown(), revision: z.number(),replyStyle:z.unknown().optional()}), initial: {settings: DEFAULT_SETTINGS, revision: 0} },
     tables: { requests: {valueSchema: z.record(z.string(), z.unknown())} },
   });
   ctx.effect(() => () => domain.close());
@@ -76,7 +77,7 @@ export async function apply(ctx, config) {
     return safely(() => maintenance);
   }
 
-  ctx.sessionProjections.register({key: KEY, stateVersion: 7, stateSchema: z.unknown(),
+  ctx.sessionProjections.register({key: KEY, stateVersion: 8, stateSchema: z.unknown(),
     init: () => initStats(), apply: foldStats, wire: {viewSchema: z.unknown(), view: state => state},
   });
   const replySourceSchema=z.object({messageId:z.string().nullable()});
@@ -126,7 +127,9 @@ export async function apply(ctx, config) {
   for (const agent of ctx.agents.list()) bindAgent(agent);
 
   ctx.on('llm/stream', async function* (options, next) {
-    if (closing) { yield* next(); return; }
+    // The auxiliary request contains the evidence dialogue, even if it returns none.
+    // Never copy it into the workbench archive (including opt-in body capture).
+    if (closing || options.purpose==='atelier-reply-draft') { yield* next(); return; }
     const startedAt = Date.now();
     const id = randomUUID();
     const {signal, ...serializable} = options;
@@ -250,12 +253,41 @@ export async function apply(ctx, config) {
     if(!resolved)throw Error(settings.replyDraftProvider?'配置的草稿模型不可用，请重新选择草稿模型':'没有可用的 Luna 草稿模型，请配置 Luna 或选择其他草稿模型');
     return resolved;
   }
-  const replyDraft=createReplyDraftService({getAgent:id=>ctx.agents.get(id),getLlm:()=>ctx.get('llm'),resolveDraftRoute});ctx.effect(()=>()=>replyDraft.dispose());
+  let styleState=normalizeStyleState(domain.global.get().replyStyle);
+  function changeStyle(transform){
+    const operation=saveQueue.then(async()=>{
+      const next=transform(styleState);
+      if(JSON.stringify(next)!==JSON.stringify(styleState)){
+        await domain.global.set({settings,revision,...next.enabled&&{replyStyle:next}});
+        styleState=next;
+      }
+      return styleView(styleState);
+    });
+    saveQueue=operation.catch(()=>{});return operation;
+  }
+  const replyDraft=createReplyDraftService({getAgent:id=>ctx.agents.get(id),getLlm:()=>ctx.get('llm'),resolveDraftRoute,
+    autoEnabled:()=>settings.replyDraftAuto,readStyles:()=>styleView(styleState).styles,
+    onSample:(intent,text,flags)=>{if(styleState.enabled)void changeStyle(state=>updateStyle(state,intent,text,flags)).catch(()=>{storageError='Could not save reply style preferences';});},
+  });ctx.effect(()=>()=>replyDraft.dispose());
+  ctx.on('session/event',(session,event)=>{
+    if(closing||event.surfaceOp!=='append'||session.header?.parentSession||session.header?.origin==='subagent')return;
+    if(event.type==='assistant/message'&&!event.data?.interrupted&&styleState.enabled)replyDraft.observed(session,event.data.message);
+    if(event.type==='user/message')replyDraft.committed(session,event.data);
+  });
   const service = {
     async operate(input, callerSessionId) {
       if (!input || typeof input !== 'object') throw new Error('操作参数必须是对象');
       const action = input.action ?? 'status';
       const sessionId = callerSessionId ?? input.sessionId;
+      if(action==='reply-style'){
+        if(Object.keys(input).some(k=>!['action','op'].includes(k))||!['read','enable','disable','clear'].includes(input.op))throw Error('Invalid reply style operation');
+        if(input.op==='read'){await saveQueue;return styleView(styleState);}
+        return changeStyle(state=>styleOperation(state,input.op));
+      }
+      if(action==='reply-feedback'){
+        if(Object.keys(input).some(k=>!['action','sessionId','sourceMessageId','offerId','event'].includes(k))||!['dismissed','inserted'].includes(input.event))throw Error('Invalid reply feedback');
+        return {recorded:replyDraft.feedback(sessionId,input)};
+      }
       if(action==='reply-draft')return replyDraft.generate(sessionId,input);
       if(action==='reply-models')return replyModels();
       if(action==='reply-options'){
@@ -303,7 +335,7 @@ export async function apply(ctx, config) {
         const identity = assembly.sections.find(section=>section.name==='harness:identity');
         const extra = assembly.sections.find(section=>section.name==='atelier:instructions');
         const client = ctx.clientModules.graph().entries.find(entry=>entry.id==='dsh-atelier-plugin')??null;
-        return {build:'atelier-1.7.0',sessionId,registration:promptState.get(sessionId)??null,
+        return {build:'atelier-1.7.1',sessionId,registration:promptState.get(sessionId)??null,
           sections:assembly.sections.map(section=>({name:section.name,chars:section.text.length})),
           identity:identity?.text??null,identityMatches:!settings.identityEnabled||identity?.text===settings.identityText,
           extraMatches:extra?.text===settings.extraPrompt,toolCount:assembly.tools.length,
@@ -317,7 +349,7 @@ export async function apply(ctx, config) {
           if (input.revision !== revision) throw new Error('设置已被其他窗口修改，请重新载入后再保存');
           const next = validateSettings(input.settings);
           const nextRevision = revision + 1;
-          await domain.global.set({settings:next,revision:nextRevision});
+          await domain.global.set({settings:next,revision:nextRevision,...styleState.enabled&&{replyStyle:styleState}});
           const promptChanged=['identityEnabled','identityText','hideClientIdentity','extraPrompt'].some(key=>next[key]!==settings[key]);
           settings = next; revision = nextRevision;
           if(promptChanged)rebind(); await prune();
@@ -331,17 +363,20 @@ export async function apply(ctx, config) {
         const selected=rows.filter(row=>row.endedAt!=null).sort((a,b)=>b.startedAt-a.startedAt).slice(0,8).map(row=>requests.get(row.id)).filter(Boolean);
         return {recent:cacheWindow(rows),lifetime:statsOf(sessionId)?.cacheAccounting??null,prefix:cacheDiagnosis(selected),optimizations:{uiPhrasesStayClientOnly:true,nonPromptSavesPreservePromptBindings:true},storageError};
       }
-      if(action==='live-speed')return {sampledAt:Date.now(),live:[...active.values()].filter(r=>r.sessionId===sessionId&&r.purpose==='conversation').map(r=>({id:r.id,provider:r.provider,model:r.model,state:r.state,endedAt:r.endedAt,firstOutputAt:r.firstOutputAt??null,outputEstimate:r.outputEstimate,usage:r.usage?{outputTokens:r.usage.outputTokens}:null}))};
+      if(action==='live-speed')return {sampledAt:Date.now(),live:[...active.values()].filter(r=>r.sessionId===sessionId&&conversationRequest(r,false)).map(r=>({id:r.id,provider:r.provider,model:r.model,state:r.state,endedAt:r.endedAt,startedAt:r.startedAt,firstChunkAt:r.firstChunkAt??null,firstOutputAt:r.firstOutputAt??null,outputEstimate:r.outputEstimate,usage:r.usage?{outputTokens:r.usage.outputTokens}:null}))};
       if (action === 'status') {
         const stats = statsOf(sessionId);
         const live = [...active.values()].filter(r => r.sessionId === sessionId).map(summarize);
         const recentRequests=[...metadata.values()].map(row=>row.summary).filter(r=>r.sessionId===sessionId).sort((a,b)=>b.startedAt-a.startedAt);
         const last=recentRequests[0];
-        const speedRecord=recentRequests.find(r=>r.purpose==='conversation'&&outputThroughput(r).tokensPerSecond!==null);
-        const thoughtRecord=recentRequests.find(r=>r.purpose==='conversation'&&r.reasoningStartedAt!=null&&r.reasoningEndedAt!=null);
+        const completed=recentRequests.filter(r=>conversationRequest(r,true));
+        const lastCompleted=completed.reduce((latest,row)=>!latest||row.endedAt>latest.endedAt?row:latest,null);
+        const speedRecord=completed.find(r=>outputThroughput(r).tokensPerSecond!==null);
+        const thoughtRecord=completed.find(r=>r.reasoningStartedAt!=null&&r.reasoningEndedAt!=null);
         const state = promptState.get(sessionId);
         const graphEntry = ctx.clientModules.graph().entries.find(entry=>entry.id==='dsh-atelier-plugin');
-        return {build:'atelier-1.7.0',stats,cost:costOf(stats),cache:cacheWindow([...metadata.values()].map(row=>row.summary).filter(row=>row.sessionId===sessionId)),live,last:last ? summarize(last) : null,speed:speedRecord?{...outputThroughput(speedRecord),requestId:speedRecord.id,provider:speedRecord.provider,model:speedRecord.model,endedAt:speedRecord.endedAt,scope:'latest-valid-completed-conversation-request'}:null,thought:thoughtRecord?summarize(thoughtRecord):null,storageError,revision,
+        const conversationRows=recentRequests.filter(r=>r.purpose==null||r.purpose==='conversation');
+        return {build:'atelier-1.7.1',stats,cost:costOf(stats),cache:cacheWindow(conversationRows),live,last:last ? summarize(last) : null,lastCompleted:lastCompleted?summarize(lastCompleted):null,speed:speedRecord?{...outputThroughput(speedRecord),requestId:speedRecord.id,provider:speedRecord.provider,model:speedRecord.model,endedAt:speedRecord.endedAt,scope:'latest-valid-completed-conversation-request'}:null,thought:thoughtRecord?summarize(thoughtRecord):null,storageError,revision,
           prompt:{...state,warnings:promptWarnings.get(sessionId)??[]},
           client:graphEntry??null,
           display:{phrases:settings.phrases,rotationSeconds:settings.rotationSeconds,captureEnabled:settings.captureEnabled,chatDynamicLabels:settings.chatDynamicLabels,replyDraftAuto:settings.replyDraftAuto,replyDraftDelaySeconds:settings.replyDraftDelaySeconds}};
@@ -397,6 +432,7 @@ export async function apply(ctx, config) {
     for (const dispose of owners.values()) dispose();
     owners.clear();
     await Promise.allSettled([...pendingWrites]);
+    await saveQueue;
     await maintenance.catch(()=>{});
     await domain.close();
   });

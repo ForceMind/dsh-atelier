@@ -15,13 +15,13 @@ test('cost details show known subtotal, unknown count and bounded provenance',()
   const huge=metricDetail('cost',{...sample,cost:{totals:{USD:1},unknown:1,sources:Array(20).fill('x'.repeat(3000))}},t);assert.equal(huge.rows.filter(row=>row.label===t('detailSource')).length,12);assert.ok(huge.rows.every(row=>row.value.length<=2048));
 });
 test('missing reasoning and cost remain unknown instead of fabricated zero',()=>{
-  assert.equal(metricDetail('thought',{stats:null,last:null},t).value,'—');
-  assert.equal(metricDetail('cost',{cost:null},t).value,t('detailSourcesNone'));
-  const model=metricDetail('model',{stats:null},t);assert.equal(model.value,t('detailMissing'));
+  assert.equal(metricDetail('thought',{stats:null,last:null},t).value,t('metricEmpty'));
+  assert.equal(metricDetail('cost',{cost:null},t).value,t('metricEmpty'));
+  const model=metricDetail('model',{stats:null},t);assert.equal(model.value,t('metricEmpty'));
   assert.equal(metricDetail('clock',{stats:{turnStartedAt:1000},running:true,now:7000},t).value,'6.0s');
 });
 test('cache ratio uses input buckets, not output or context window',()=>{
-  const detail=metricDetail('cache',{stats:{contextWindow:1e6,usage:{inputTokens:100,cacheReadTokens:300,cacheWriteTokens:0,outputTokens:10000}}},t);assert.ok(detail.rows.some(row=>row.label===t('detailCacheRatio')&&row.value==='75.0%'));
+  const detail=metricDetail('cache',{stats:{contextWindow:1e6,usage:{inputTokens:100,cacheReadTokens:300,cacheWriteTokens:0,outputTokens:10000},usageReported:{inputTokens:1,cacheReadTokens:1,cacheWriteTokens:1}}},t);assert.ok(detail.rows.some(row=>row.label===t('detailCacheRatio')&&row.value==='75.0%'));
 });
 test('popover sits above footer and remains inside narrow viewport',()=>{
   assert.deepEqual(popoverPosition({left:500,top:700,bottom:720},{width:360,height:250},{width:1000,height:800}),{left:500,top:442,maxWidth:976,maxHeight:776});
@@ -41,11 +41,36 @@ test('cost breakdown exposes separate currency buckets and keeps unknown visible
 
 test('cache detail distinguishes missing latest fields and reported-only recent samples',()=>{
   const detail=metricDetail('cache',{...sample,stats:{...sample.stats,cacheAccounting:{input:100,read:80}},last:{cache:{ratio:null}},cache:{weightedRatio:.75,missing:4,total:20}},t);
-  assert.equal(detail.displayRows[0].value,'—');assert.equal(detail.displayRows[1].value,'75.0%');assert.equal(detail.displayRows[2].value,'80.0%');assert.equal(detail.displayRows[3].value,'4 / 20');
+  assert.equal(detail.displayRows[0].value,t('metricUnreported'));assert.equal(detail.displayRows[1].value,'75.0%');assert.equal(detail.displayRows[2].value,'80.0%');assert.equal(detail.displayRows[3].value,'4 / 20');
 });
 
 test('speed metric popover explains actual output and observed interval',()=>{
-  const detail=metricDetail('speed',{last:{throughput:{label:'125.0 tok/s',outputTokens:1250,generationMs:10000}}},t);assert.equal(detail.value,'125.0 tok/s');assert.equal(detail.displayRows.length,3);assert.ok(detail.rows.some(row=>row.value==='1,250'));assert.ok(detail.rows.some(row=>row.value==='10s'));assert.equal(metricDetail('speed',{},t).value,'—');
+  const detail=metricDetail('speed',{last:{throughput:{label:'125.0 tok/s',outputTokens:1250,generationMs:10000}}},t);assert.equal(detail.value,'125.0 tok/s');assert.equal(detail.displayRows.length,3);assert.ok(detail.rows.some(row=>row.value==='1,250'));assert.ok(detail.rows.some(row=>row.value==='10s'));assert.equal(metricDetail('speed',{},t).value,t('metricEmpty'));
+});
+
+test('clock retains completed timing while current request changes from waiting to streaming',()=>{
+  const last={startedAt:1000,endedAt:3300,firstChunkAt:1300};
+  const rows=(current,completed=last)=>Object.fromEntries(metricDetail('clock',{stats:{turnElapsedMs:6300,totalTurnElapsedMs:30000,attempts:1},last:completed,current},t).displayRows.map(row=>[row.label,row.value]));
+  assert.deepEqual(rows({startedAt:4000,firstChunkAt:null}),{elapsed:'6.3s',总计:'30s',[t('detailRequestTime')]:'2.3s',[t('detailFirstChunk')]:'300ms',当前对话请求:'等待首段'});
+  assert.equal(rows(null,{...last,firstChunkAt:4000})[t('detailFirstChunk')],t('metricNoTiming'));
+  assert.equal(rows({startedAt:4000,firstChunkAt:4200})[t('metricCurrent')],t('metricInProgress'));
+  assert.equal(rows(null,null)[t('detailRequestTime')],t('metricNoCompleted'));
+  assert.equal(rows(null,{startedAt:null,endedAt:3300,firstChunkAt:1300})[t('detailRequestTime')],t('metricNoTiming'));
+});
+
+test('metric details distinguish loading, empty records, failure, and explicitly reported zero',()=>{
+  for(const kind of ['model','clock','thought','input','output','speed','cache','cost']){
+    assert.equal(metricDetail(kind,{loadState:'loading'},t).value,t('metricLoading'));
+    assert.equal(metricDetail(kind,{loadState:'error'},t).value,t('metricReadFailed'));
+    assert.equal(metricDetail(kind,{},t).value,t('metricEmpty'));
+  }
+  const stats={attempts:1,responses:1,usageReported:{inputTokens:1,outputTokens:1},usage:{inputTokens:0,outputTokens:4,reasoningTokens:0,cacheReadTokens:0,cacheWriteTokens:0}};
+  assert.equal(metricDetail('input',{stats},t).value,'0 tokens');
+  assert.equal(metricDetail('cache',{stats},t).value,t('metricUnreported'));
+  const output=metricDetail('output',{stats,last:{usage:{}}},t);
+  assert.equal(output.value,'4 tokens');
+  assert.equal(output.rows.find(row=>row.label===t('detailReasoningTokens')).value,t('metricUnreported'));
+  assert.equal(output.rows.find(row=>row.label===t('detailLastUsage')).value,t('metricUnreported'));
 });
 
 test('detail builder never consumes request bodies or mutates input',()=>{

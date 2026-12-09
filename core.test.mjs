@@ -81,6 +81,10 @@ test('MiMo official example read rates are usable but example write-zero is not 
 test('lifetime cache accounting separates unreported fields from explicit zero',()=>{
   let state=initStats();for(const[seq,usage]of[[1,{inputTokens:100,outputTokens:1}],[2,{inputTokens:10,cacheReadTokens:90,outputTokens:1}],[3,{inputTokens:20,cacheReadTokens:0,outputTokens:1}],[4,null]])state=foldStats(state,event('assistant/message',{message:{source:{provider:'p',model:'m'},content:[]},usage},seq));
   assert.deepEqual(state.cacheAccounting,{reported:2,missing:2,input:120,read:90});
+  assert.deepEqual(state.usageReported,{inputTokens:3,outputTokens:3,cacheReadTokens:2});
+  state=foldStats(state,event('assistant/message',{message:{content:[]},usage:{inputTokens:0,outputTokens:0,reasoningTokens:0,cacheWriteTokens:0}},5));
+  assert.equal(state.usage.reasoningTokens,0);
+  assert.deepEqual(state.usageReported,{inputTokens:4,outputTokens:4,cacheReadTokens:2,reasoningTokens:1,cacheWriteTokens:1});
 });
 
 test('invalid inclusive cache counters stay unknown',()=>{assert.equal(priceUsage({inputTokens:10,outputTokens:1,cacheReadTokens:20,inputIncludesCache:true},'deepseek','model',[rule()]).source,'invalid-usage');});

@@ -78,7 +78,7 @@ function harness({optIn=false}={}) {
   ctx.on=(name,handler)=>{const list=events.get(name)??[];list.push(handler);events.set(name,list);return ctx.effect(()=>()=>list.splice(list.indexOf(handler),1));};
   return {ctx,agents,tools,commands,routes,writes,records,get opens(){return opens;},get closes(){return closes;},get global(){return copy(global);},
     operate:(input,caller)=>ctx.atelier.operate(input,caller),stream:(request,next)=>events.get('llm/stream')[0].call({},request,next),
-    emit:(name,payload)=>Promise.all((events.get(name)??[]).map(fn=>fn(payload))),
+    emit:(name,...args)=>Promise.all((events.get(name)??[]).map(fn=>fn(...args))),
     feed(id,event){let cells=states.get(id);if(!cells){cells=new Map();states.set(id,cells);}for(const [key,projection]of projections)cells.set(key,projection.apply(cells.get(key)??projection.init(),event));}};
 }
 async function setup(t){const h=harness({optIn:true});await apply(h.ctx,{enabled:true});t.after(()=>h.ctx.dispose());return h;}
@@ -87,6 +87,28 @@ async function collect(iterable){const rows=[];for await(const row of iterable)r
 const upstream=chunks=>async function*(){yield* chunks;};
 const finish=()=>({type:'finish',reason:{kind:'stop'}});
 async function save(h,patch){const {settings,revision}=await h.operate({action:'settings'});return h.operate({action:'save',revision,settings:{...settings,...patch}});}
+
+test('status keeps the latest normally completed conversation separate from current, auxiliary and failed requests',async t=>{
+  const h=await setup(t);
+  await collect(h.stream(request('alpha'),upstream([{type:'text-delta',index:0,text:'ok'},finish()])));
+  const completed=(await h.operate({action:'status'},'alpha')).lastCompleted;
+  assert.ok(completed?.endedAt>=completed?.firstChunkAt);
+  await collect(h.stream({...request('alpha'),purpose:'reply-draft'},upstream([finish()])));
+  await collect(h.stream(request('alpha'),upstream([{type:'finish',reason:{kind:'error'}}])));
+  const live=h.stream(request('alpha'),upstream([{type:'text-delta',index:0,text:'live'},finish()]));
+  try{
+    await live.next();
+    const status=await h.operate({action:'status'},'alpha');
+    assert.equal(status.lastCompleted?.id,completed.id);
+    assert.notEqual(status.live[0]?.id,completed.id);
+    assert.equal(status.live[0]?.endedAt,null);
+    const sampled=(await h.operate({action:'live-speed'},'alpha')).live[0];
+    assert.equal(sampled.id,status.live[0].id);
+    assert.equal(sampled.firstChunkAt,status.live[0].firstChunkAt);
+    assert.ok(sampled.firstChunkAt>=sampled.startedAt);
+    assert.equal((await h.operate({action:'status'},'beta')).lastCompleted,null);
+  }finally{await live.return();}
+});
 
 test('enabled/disabled lifecycle and one operation for tool/service',async t=>{
   assert.ok(Config);const off=harness();await apply(off.ctx,{enabled:false});assert.equal(off.opens,0);
@@ -140,7 +162,7 @@ test('reply option updates use full save validation and CAS without resetting cu
   assert.equal(outcomes.filter(row=>row.status==='fulfilled').length,1);
   assert.equal((await h.operate({action:'settings'})).revision,after.revision+1);
 });
-test('Host reply source projection is separate from unchanged stats version and publishes only id',async t=>{
+test('Host reply source projection is separate from metric stats and publishes only id',async t=>{
   const h=await setup(t),session=h.agents.get('alpha').session;
   const source=()=>h.ctx.sessionProjections.stateOf(session,'atelierReplySource');
   assert.deepEqual(source(),{messageId:null});
@@ -151,13 +173,49 @@ test('Host reply source projection is separate from unchanged stats version and 
 });
 test('Host forwards automatic source guards and retains failed attempts across options reads',async t=>{
   const h=await setup(t),agent=h.agents.get('alpha');let calls=0;
-  agent.status='idle';agent.session.deriveMessages=()=>[{id:'m1',role:'assistant',source:{provider:'p',model:'m'},content:[{type:'text',text:'reply'}]}];
+  agent.status='idle';agent.session.deriveMessages=()=>[{id:'u1',role:'user',source:{kind:'user'},content:[{type:'text',text:'Prepare a plan.'}]},{id:'m1',role:'assistant',source:{kind:'model',provider:'p',model:'m'},content:[{type:'text',text:'reply'}]}];
   h.ctx.llm={...h.ctx.llm,prepareCall:async()=>{calls++;throw Error('mock failure');}};
   await assert.rejects(h.operate({action:'reply-draft',sessionId:'alpha',automatic:true,sourceMessageId:'stale'}),/变化/);assert.equal(calls,0);
   await assert.rejects(h.operate({action:'reply-draft',sessionId:'alpha',automatic:true,sourceMessageId:'m1'}),/mock failure/);assert.equal(calls,1);
   await h.operate({action:'display'});await h.operate({action:'reply-options'});
   await assert.rejects(h.operate({action:'reply-draft',sessionId:'alpha',automatic:true,sourceMessageId:'m1'}),/already-attempted/);assert.equal(calls,1);
   await assert.rejects(h.operate({action:'reply-draft',sessionId:'alpha',sourceMessageId:'m1'}),/mock failure/);assert.equal(calls,2);
+});
+
+test('auto draft abstains or accepts at the agreed checkpoint; only confirmed edited sends teach profile style',async t=>{
+  const h=await setup(t), agent=h.agents.get('alpha');agent.status='idle';
+  const session=agent.session; let history=[],calls=0;
+  session.deriveMessages=()=>history;
+  const msg=(role,id,text)=>({id,role,source:role==='user'?{kind:'user'}:{kind:'model',provider:'p',model:'m'},content:[{type:'text',text}]});
+  const status='模型回读已完成，请验收。';
+  const style=op=>h.operate({action:'reply-style',op});
+  const ask=()=>h.operate({action:'reply-draft',automatic:true,sourceMessageId:history.at(-1).id},'alpha');
+  h.ctx.llm={...h.ctx.llm,async prepareCall(config){return {config,async *stream(options){
+    calls++;assert.equal(options.purpose,'atelier-reply-draft');assert.equal(options.tools,undefined);
+    const c=JSON.parse(options.messages[0].content[0].text.split('\n').slice(1).join('\n'));
+    const [owner,report]=c.dialogue.slice(-2);
+    yield {type:'text-delta',text:JSON.stringify({kind:'candidate',intent:'accept',target:'模型回读',text:'这项通过。',userId:owner.id,userQuote:owner.text,assistantId:report.id,assistantQuote:report.text})};yield finish();
+  }};}};
+  assert.deepEqual(await style('read'),{enabled:false,styles:[]});
+  await style('enable');
+  history=[msg('user','uf','整套做好，最后统一验收'),msg('assistant','af',status)];
+  assert.equal((await ask()).kind,'none');
+  for(let i=0;i<2;i++){
+    history=[msg('user',`u${i}`,'这项模型回读做完给我验收'),msg('assistant',`a${i}`,status)];
+    const result=await ask();assert.equal(result.kind,'candidate');assert.equal(result.text,'这项通过。');assert.equal(result.sent,false);
+    assert.deepEqual(await h.operate({action:'reply-feedback',sourceMessageId:result.sourceMessageId,offerId:result.offerId,event:'inserted'},'alpha'),{recorded:true});
+    if(!i)assert.deepEqual((await style('read')).styles,[]);
+    const sent=msg('user',`sent${i}`,'验收通过。');history.push(sent);
+    await h.emit('session/event',session,{type:'user/message',surfaceOp:'append',data:sent});
+  }
+  assert.equal(calls,3);
+  assert.deepEqual((await style('read')).styles,[{intent:'accept',brevity:'short',opener:'验收通过'}]);
+  await save(h,{extraPrompt:'fixture'});assert.ok(h.global.replyStyle.enabled);
+  assert.doesNotMatch(JSON.stringify(h.global.replyStyle),/模型回读|sent0|sent1|这项通过/);
+  assert.deepEqual(await style('clear'),{enabled:true,styles:[]});
+  assert.deepEqual(await style('disable'),{enabled:false,styles:[]});assert.equal(h.global.replyStyle,undefined);
+  assert.deepEqual(await collect(h.stream({...request('alpha'),purpose:'atelier-reply-draft'},upstream([finish()]))),[finish()]);
+  assert.equal(h.records.size,0);
 });
 
 test('reply model catalog is stable, registered-only and prefers exact Luna without generation',async t=>{

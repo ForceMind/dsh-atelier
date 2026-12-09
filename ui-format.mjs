@@ -1,6 +1,7 @@
 // Shared compact labels; full values remain in accessible titles in the UI.
 export function compactNumber(value) {
-  const number=Number(value);
+  if(typeof value!=='number')return '—';
+  const number=value;
   if(!Number.isFinite(number)||number<0)return '—';
   if(number<1000)return String(Math.floor(number));
   let scale=number>=1e9?1e9:number>=1e6?1e6:1e3;
@@ -26,6 +27,14 @@ export function compactMoney(value,currency='USD') {
   const digits=number===0?0:number<0.01?5:number<1?4:2;
   return `${prefix}${number.toFixed(digits)}`;
 }
+// Legacy conversation records may omit purpose, but auxiliary requests never
+// stand in for normal conversation timing. Prefer completion time for ties/races.
+export function conversationRequest(record,finished){
+  if(!record||(record.purpose!=null&&record.purpose!=='conversation'))return false;
+  if(!finished)return record.state==='streaming'&&record.endedAt==null;
+  return typeof record.endedAt==='number'&&Number.isFinite(record.endedAt)&&['stop','tool-calls','max-tokens'].includes(record.state);
+}
+
 export function outputThroughput(record) {
   const missing={tokensPerSecond:null,outputTokens:null,generationMs:null,label:'—',basis:'API output tokens / observed generation interval'};
   if(!record||record.endedAt==null||!['stop','tool-calls','max-tokens'].includes(record.state))return missing;

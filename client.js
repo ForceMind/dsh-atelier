@@ -64,7 +64,8 @@ window.__ModuleLoader__.load({
 
     // Shared compact labels; full values remain in accessible titles in the UI.
     function compactNumber(value) {
-      const number=Number(value);
+      if(typeof value!=='number')return '—';
+      const number=value;
       if(!Number.isFinite(number)||number<0)return '—';
       if(number<1000)return String(Math.floor(number));
       let scale=number>=1e9?1e9:number>=1e6?1e6:1e3;
@@ -90,6 +91,14 @@ window.__ModuleLoader__.load({
       const digits=number===0?0:number<0.01?5:number<1?4:2;
       return `${prefix}${number.toFixed(digits)}`;
     }
+    // Legacy conversation records may omit purpose, but auxiliary requests never
+    // stand in for normal conversation timing. Prefer completion time for ties/races.
+    function conversationRequest(record,finished){
+      if(!record||(record.purpose!=null&&record.purpose!=='conversation'))return false;
+      if(!finished)return record.state==='streaming'&&record.endedAt==null;
+      return typeof record.endedAt==='number'&&Number.isFinite(record.endedAt)&&['stop','tool-calls','max-tokens'].includes(record.state);
+    }
+
     function outputThroughput(record) {
       const missing={tokensPerSecond:null,outputTokens:null,generationMs:null,label:'—',basis:'API output tokens / observed generation interval'};
       if(!record||record.endedAt==null||!['stop','tool-calls','max-tokens'].includes(record.state))return missing;
@@ -132,40 +141,101 @@ window.__ModuleLoader__.load({
       zh:{totalElapsed:'总计',totalElapsedHelp:'会话各轮运行区间累计，含当前轮；不计两轮之间的空闲间隔。',reasoningUnreported:'API 未单独返回',reasoningUsageHelp:'思考流时长来自已收到的流片段；思考 tokens 只能使用 API 独立上报值。未上报不等于 0，不从总输出或时长推算。',speedLive:'生成中 · 实时估算均速',speedLiveTokens:'估算输出 tokens',detailLiveSpeed:'按已收到的思考、文字和工具参数字符数 ÷ 3 近似 tokens，再除以首个输出至今秒数；约每 0.5 秒刷新。不是准确分词或瞬时解码速度，停流时均速会下降。',speed:'输出速度',detailSpeed:'最近一次已完成请求的 API 输出 tokens ÷ 首个输出片段到用量返回的秒数；含可计费思考与工具参数，不含首段等待或工具执行。不是供应商内部解码速度。',briefSpeed:'最近完成请求 · API 输出 tokens/s',speedTokens:'API 输出 tokens',speedInterval:'生成区间',speedMissing:'生成中显示带 ≈ 的字符近似估算均速，结束后采用 API 用量均速；无输出时保留上次有效值。估算不等于准确 token 数。',cacheObserved:'近期观测比例（保守）',cacheCoverage:'累计字段覆盖',cacheObservedHelp:'保守观测比例把已报告读取量除以全部有效输入量，未报告样本不补猜缓存；它不是渠道真实命中率保证。',cacheLast:'本次命中',cacheRecent:'近期命中（已报告）',cacheMissing:'未报告缓存字段',cacheLifetime:'累计命中（已报告）',cacheDenominator:'读取缓存 ÷（未缓存输入＋读取＋写入），只对明确返回缓存字段的响应统计；缺字段不等于0命中。',costInput:'未缓存输入',costOutput:'输出',costRead:'缓存读取',costWrite:'缓存写入',moreDetails:'更多说明',briefModel:'当前会话模型',briefClock:'本轮耗时 · 含工具和等待',briefThought:'最近请求 · 可观测思考流',briefInput:'会话累计 · 未缓存输入',briefOutput:'会话累计 · 含思考 tokens',briefCache:'会话累计 · API 返回用量',briefCost:'会话累计估算 · 非实际账单',details:'指标说明',closeDetails:'关闭说明',detailsHint:'点击查看完整数值与统计口径',detailScope:'统计范围',detailSession:'当前会话已提交响应累计；不等于单次请求或当前上下文大小。',detailModel:'当前会话路由报告的模型与提供方；名称不证明渠道实际的上游映射。',detailClock:'本轮从开始到当前或结束的墙钟时间，包含模型生成、工具执行与等待。',detailThought:'最近一次请求中可观察的 reasoning 流区间，不是供应商内部的真实思考时间。',detailInput:'未缓存输入 tokens 的累计值；重复发送的历史在每次请求中都会重新计入。',detailOutput:'模型输出 tokens 累计，可能已包含 reasoning tokens；费用不重复叠加 reasoning。',detailCache:'API 返回的缓存读取与写入用量。命中比例按输入各桶计算，不代表上下文占用率。',detailCost:'已知请求费用的小计，按配置单价折算。不是余额、实际扣费或渠道账单。',detailProvider:'提供方',detailContext:'模型上下文容量',detailResponses:'已提交响应',detailAttempts:'请求尝试',detailLastRequest:'最近一次请求',detailRequestTime:'请求总用时',detailFirstChunk:'首段延迟',detailReasoningTokens:'思考 tokens（含于输出）',detailCacheRead:'缓存读取',detailCacheWrite:'缓存写入',detailCacheRatio:'累计缓存命中率',detailKnown:'已知费用小计',detailUnknown:'未知费用响应数',detailSource:'价格来源',detailUnknownNote:'缺失 usage 或价格会保留为未知；有小计不代表所有请求都已计价。',detailCostNote:'按单次输入量选择长短上下文档位；不含失败重试收费、工具附加费、渠道倍率、税费或特殊速度档。',detailCacheNote:'当前宿主不报告缓存写入 TTL；按匹配规则的默认写入单价估算，实际 TTL 可能不同。',detailModelNote:'提示词与价格在“设置 → 工作台”中按 profile 全局管理；本面板仅查看，不改配置。',detailMissing:'未返回数据',detailLastUsage:'最近一次 API 返回用量',detailRequestActual:'API 返回 usage',detailRequestEstimated:'字符近似估算（非供应商计费量）',detailSourcesNone:'尚无匹配的计价规则',detailOutputNote:'没有 reasoning 流时，思考区间显示 —，不推断或伪造为 0。'},
       en:{totalElapsed:'Total',totalElapsedHelp:'Sum of turn running intervals, including this turn; excludes idle gaps between turns.',reasoningUnreported:'Not separately reported by API',reasoningUsageHelp:'Reasoning duration measures observed stream segments. Reasoning tokens require a separate API counter; missing is not zero and is not inferred from output or duration.',speedLive:'Generating · live estimated average',speedLiveTokens:'Estimated output tokens',detailLiveSpeed:'Observed reasoning, text and tool-argument characters / 3 approximates tokens, divided by seconds since first output; refreshed about every 0.5 seconds. Not exact tokenization or instantaneous decoding. Pauses lower the average.',speed:'Output speed',detailSpeed:'Latest completed API output tokens / seconds from first output delta to usage arrival. Includes billable reasoning and tool arguments; excludes first-output waiting and tool execution. Not the provider’s internal decode rate.',briefSpeed:'Latest completed request · API output tokens/s',speedTokens:'API output tokens',speedInterval:'Generation interval',speedMissing:'Shows an explicitly approximate live average while generating, then API-usage average on completion. Keeps the previous valid value until output starts; estimated characters are not exact tokens.',cacheObserved:'Recent observed share',cacheCoverage:'Lifetime field coverage',cacheObservedHelp:'Observed share divides reported cache-read tokens by all valid input tokens; missing cache values are not inferred. It is not a guarantee of the actual upstream hit ratio.',cacheLast:'Latest hit ratio',cacheRecent:'Recent (reported)',cacheMissing:'Missing cache fields',cacheLifetime:'Lifetime (reported)',cacheDenominator:'Cache read / (uncached input + cache read + cache write), only for responses explicitly reporting cache fields. Missing is not zero.',costInput:'Uncached input',costOutput:'Output',costRead:'Cache read',costWrite:'Cache write',moreDetails:'More details',briefModel:'Current session model',briefClock:'This turn · includes tools and waiting',briefThought:'Latest request · observed reasoning stream',briefInput:'Session total · uncached input',briefOutput:'Session total · includes reasoning',briefCache:'Session total · API-reported usage',briefCost:'Session estimate · not an invoice',details:'Metric details',closeDetails:'Close details',detailsHint:'Click for full values and accounting scope',detailScope:'Scope',detailSession:'Cumulative committed responses in this session, not one request or current context size.',detailModel:'Model and provider reported by the session route. Names do not prove a reseller’s upstream mapping.',detailClock:'Wall-clock time from this turn’s start to now or completion, including generation, tools and waiting.',detailThought:'Observable reasoning-stream interval in the latest request, not the supplier’s internal thinking time.',detailInput:'Cumulative uncached input tokens. Repeated history is counted again each time it is sent.',detailOutput:'Cumulative output tokens may already include reasoning tokens. Reasoning is not billed twice.',detailCache:'Cache-read and cache-write usage returned by the API. The ratio uses input buckets, not context occupancy.',detailCost:'Known-cost subtotal at configured rates. Not a balance, actual charge or reseller invoice.',detailProvider:'Provider',detailContext:'Model context capacity',detailResponses:'Committed responses',detailAttempts:'Request attempts',detailLastRequest:'Latest request',detailRequestTime:'Request duration',detailFirstChunk:'First-chunk latency',detailReasoningTokens:'Reasoning tokens (in output)',detailCacheRead:'Cache read',detailCacheWrite:'Cache write',detailCacheRatio:'Cumulative cache-hit ratio',detailKnown:'Known-cost subtotal',detailUnknown:'Responses with unknown cost',detailSource:'Price source',detailUnknownNote:'Missing usage or pricing stays unknown. A subtotal does not mean every request has been priced.',detailCostNote:'Context tiers are selected per request. Failed-attempt charges, tool fees, reseller multipliers, taxes and special speed tiers are excluded.',detailCacheNote:'The host does not report cache-write TTL. The matched rule’s default write rate is assumed; actual TTL may differ.',detailModelNote:'Prompt and pricing settings are profile-global under Settings → Atelier. This panel is read-only.',detailMissing:'Not reported',detailLastUsage:'Latest API usage',detailRequestActual:'API-reported usage',detailRequestEstimated:'Character approximation (not billable API usage)',detailSourcesNone:'No matching price rule yet',detailOutputNote:'No reasoning stream means —, not an inferred or invented zero.'},
     };
+    Object.assign(metricCopy.zh,{metricLoading:'正在读取',metricEmpty:'暂无请求记录',metricUnreported:'API 未上报',metricReadFailed:'读取失败',metricNoTiming:'时间不可用',metricNoCompleted:'暂无已完成的对话请求',metricNoReasoning:'未观测到思考流',metricNoSpeed:'暂无可用速度样本',metricCurrent:'当前对话请求',metricWaiting:'等待首段',metricInProgress:'进行中',metricLastCompleted:'最近已完成的对话请求；首段指首个流片段，不一定是文字。'});
+    Object.assign(metricCopy.en,{metricLoading:'Loading',metricEmpty:'No request records yet',metricUnreported:'Not reported by API',metricReadFailed:'Could not load',metricNoTiming:'Timing unavailable',metricNoCompleted:'No completed conversation request yet',metricNoReasoning:'No reasoning stream observed',metricNoSpeed:'No usable speed sample',metricCurrent:'Current conversation request',metricWaiting:'Waiting for first chunk',metricInProgress:'In progress',metricLastCompleted:'Latest completed conversation request; the first chunk need not contain text.'});
+    Object.assign(metricCopy.zh,{detailRequestTime:'最近完成 · 请求总用时',detailFirstChunk:'最近完成 · 首段延迟'});
+    Object.assign(metricCopy.en,{detailRequestTime:'Last completed · total request time',detailFirstChunk:'Last completed · first-chunk latency'});
     const numeric=value=>typeof value==='number'&&Number.isFinite(value)&&value>=0;
-    const count=value=>numeric(value)?value.toLocaleString('en-US'):'—';
+    const durationBetween=(start,end)=>numeric(start)&&numeric(end)&&end>=start?end-start:null;
     const moneyList=totals=>Object.entries(totals??{}).filter(([,amount])=>numeric(amount)).map(([currency,amount])=>compactMoney(amount,currency)).join(' + ');
-    function metricDetail(kind,{stats={},last=null,speed=null,cost=null,cache=null,running=false,now=Date.now()}={},t=key=>key){
-      stats=stats??{};
-      const usage=stats.usage??{};const rows=[];const notes=[];
-      const row=(key,value)=>rows.push({label:t(key),value:String(value??'—')});
-      const timing=sessionTiming(stats,running,now);const elapsed=timing.turnMs;
-      const reasoning=last?.reasoningStartedAt!=null?(last.reasoningEndedAt??(running?now:last.endedAt??now))-last.reasoningStartedAt:null;
+    function reportedMetricUsage(stats,key){
+      const value=stats?.usage?.[key];
+      if(!numeric(value))return null;
+      if(stats.usageReported)return stats.usageReported[key]>0?value:null;
+      // Legacy projections normalized missing fields to 0. Retain positive totals,
+      // and only trust a legacy zero when required counters/coverage prove it.
+      if(value>0)return value;
+      if(key==='cacheReadTokens'&&stats.cacheAccounting?.reported>0)return value;
+      return ['inputTokens','outputTokens'].includes(key)&&stats.responses>(stats.unknownUsageResponses??0)?value:null;
+    }
+    function metricDetail(kind,{stats=null,last=null,current=null,speed=null,cost=null,cache=null,loadState='ready',running=false,now=Date.now()}={},t=key=>key){
+      const rows=[],notes=[];
+      const absent=loadState==='loading'?'metricLoading':loadState==='error'?'metricReadFailed':last||stats?.attempts>0||stats?.responses>0||current?'metricUnreported':'metricEmpty';
+      const missing=t(absent);
+      const lastMissing=t(!last&&loadState==='ready'?'metricEmpty':absent);
+      const count=(value,fallback=missing)=>numeric(value)?value.toLocaleString('en-US'):fallback;
+      const tokens=(value,fallback=missing)=>numeric(value)?`${count(value)} tokens`:fallback;
+      const time=(value,fallback=missing)=>numeric(value)?compactDuration(value):fallback;
+      const row=(key,value)=>rows.push({label:t(key),value:String(value??missing)});
+      const timing=sessionTiming(stats??{},running,now);
+      const elapsed=(running&&numeric(stats?.turnStartedAt))||(stats?.turns!==0&&numeric(stats?.turnElapsedMs))?timing.turnMs:null;
+      const reasoning=durationBetween(last?.reasoningStartedAt,last?.reasoningEndedAt??(last?.state==='streaming'?now:null));
       const titles={speed:'speed',model:'model',clock:'elapsed',thought:'reasoning',input:'input',output:'output',cache:'cache',cost:'cost'};
       const summaries={speed:'detailSpeed',model:'detailModel',clock:'detailClock',thought:'detailThought',input:'detailInput',output:'detailOutput',cache:'detailCache',cost:'detailCost'};
-      let value='—';
+      let value=missing;
       if(kind==='speed'){
-        const measured=speed??last?.throughput;value=measured?.label??'—';row(measured?.estimated?'speedLiveTokens':'speedTokens',count(measured?.outputTokens));row('speedInterval',compactDuration(measured?.generationMs));row('detailScope',t('briefSpeed'));if(speed?.model)row('model',speed.model);notes.push(t('speedMissing'));
+        const measured=speed??last?.throughput;
+        const speedAbsent=numeric(last?.usage?.outputTokens)?t('metricNoSpeed'):missing;
+        value=numeric(measured?.generationMs)&&numeric(measured?.outputTokens)&&measured.label&&measured.label!=='—'?measured.label:speedAbsent;
+        row(measured?.estimated?'speedLiveTokens':'speedTokens',count(measured?.outputTokens??last?.usage?.outputTokens));
+        row('speedInterval',time(measured?.generationMs,last?t('metricNoTiming'):missing));
+        if(speed?.model)row('model',speed.model);
+        notes.push(t('speedMissing'));
       }else if(kind==='model'){
-        value=stats.model||last?.model||t('detailMissing');row('detailProvider',stats.provider||last?.provider||'—');row('detailContext',numeric(stats.contextWindow)?`${count(stats.contextWindow)} tokens`:'—');row('detailResponses',count(stats.responses));row('detailAttempts',count(stats.attempts));notes.push(t('detailModelNote'));
+        value=stats?.model||last?.model||missing;
+        row('detailProvider',stats?.provider||last?.provider||missing);
+        row('detailContext',tokens(stats?.contextWindow));
+        row('detailResponses',count(stats?.responses));row('detailAttempts',count(stats?.attempts));notes.push(t('detailModelNote'));
       }else if(kind==='clock'){
-        value=compactDuration(elapsed);row('totalElapsed',compactDuration(timing.totalMs));notes.push(t('totalElapsedHelp'));row('detailScope',t('elapsed'));row('detailRequestTime',last?.endedAt!=null?compactDuration(last.endedAt-last.startedAt):'—');row('detailFirstChunk',last?.firstChunkAt!=null?compactDuration(last.firstChunkAt-last.startedAt):'—');
+        value=time(elapsed);row('totalElapsed',time(numeric(stats?.totalTurnElapsedMs)&&elapsed!==null?timing.totalMs:null));
+        const clockAbsent=last?t('metricNoTiming'):absent==='metricUnreported'?t('metricNoCompleted'):missing;
+        row('detailRequestTime',time(durationBetween(last?.startedAt,last?.endedAt),clockAbsent));
+        const first=durationBetween(last?.startedAt,last?.firstChunkAt);
+        row('detailFirstChunk',time(first!==null&&numeric(last.endedAt)&&last.firstChunkAt<=last.endedAt?first:null,clockAbsent));
+        if(current)row('metricCurrent',t(numeric(current.firstChunkAt)?'metricInProgress':'metricWaiting'));
+        notes.push(t('totalElapsedHelp'),t('metricLastCompleted'));
       }else if(kind==='thought'){
-        value=compactDuration(reasoning);row('detailScope',t('detailLastRequest'));row('detailReasoningTokens',numeric(last?.usage?.reasoningTokens)?count(last.usage.reasoningTokens):t('reasoningUnreported'));notes.push(t('detailOutputNote'),t('reasoningUsageHelp'));
+        value=time(reasoning,last?t('metricNoReasoning'):lastMissing);
+        row('detailReasoningTokens',count(last?.usage?.reasoningTokens,last?t('reasoningUnreported'):lastMissing));
+        notes.push(t('detailOutputNote'),t('reasoningUsageHelp'));
       }else if(kind==='input'||kind==='output'){
-        const field=kind==='input'?'inputTokens':'outputTokens';value=`${count(usage[field])} tokens`;row('detailLastUsage',numeric(last?.usage?.[field])?`${count(last.usage[field])} tokens`:'—');row('detailScope',t('detailSession'));if(kind==='output')row('detailReasoningTokens',count(usage.reasoningTokens));
+        const field=kind==='input'?'inputTokens':'outputTokens';
+        value=tokens(reportedMetricUsage(stats,field));row('detailLastUsage',tokens(last?.usage?.[field],lastMissing));
+        if(kind==='output')row('detailReasoningTokens',count(reportedMetricUsage(stats,'reasoningTokens')));
       }else if(kind==='cache'){
-        value=`${count(usage.cacheReadTokens)} tokens`;const total=(usage.inputTokens??0)+(usage.cacheReadTokens??0)+(usage.cacheWriteTokens??0);row('detailCacheRead',`${count(usage.cacheReadTokens)} tokens`);row('detailCacheWrite',`${count(usage.cacheWriteTokens)} tokens`);row('detailCacheRatio',total>0?`${((usage.cacheReadTokens??0)/total*100).toFixed(1)}%`:'—');row('detailScope',t('detailSession'));notes.push(t('detailCacheNote'));
+        const read=reportedMetricUsage(stats,'cacheReadTokens'),write=reportedMetricUsage(stats,'cacheWriteTokens');
+        const input=reportedMetricUsage(stats,'inputTokens');
+        const total=[input,read,write].every(numeric)?input+read+write:null;
+        value=tokens(read);row('detailCacheWrite',tokens(write));row('detailCacheRatio',total>0?`${(read/total*100).toFixed(1)}%`:read===null?missing:t('detailMissing'));
+        notes.push(t('detailCacheNote'));
       }else if(kind==='cost'){
-        value=moneyList(cost?.totals)||t('detailSourcesNone');row('detailKnown',value);row('detailUnknown',count(cost?.unknown));row('detailScope',t('detailSession'));if(last?.price?.known)row('detailLastRequest',`${compactMoney(last.price.amount,last.price.currency)} · ${t(last.usage?'detailRequestActual':'detailRequestEstimated')}`);for(const source of (cost?.sources??[]).slice(0,12))row('detailSource',String(source).slice(0,2048));notes.push(t('detailUnknownNote'),t('detailCostNote'),t('detailCacheNote'));
+        value=moneyList(cost?.totals)||(cost?.unknown>0?t('detailSourcesNone'):missing);
+        if(value!==missing||cost?.unknown>0)row('detailUnknown',count(cost?.unknown));
+        if(last?.price?.known)row('detailLastRequest',`${compactMoney(last.price.amount,last.price.currency)} · ${t(last.usage?'detailRequestActual':'detailRequestEstimated')}`);
+        for(const source of (cost?.sources??[]).slice(0,12))row('detailSource',String(source).slice(0,2048));
+        notes.push(t('detailUnknownNote'),t('detailCostNote'),t('detailCacheNote'));
       }else return null;
-      const hiddenLabels=new Set([t('detailScope'),...(kind==='cache'?[t('detailCacheRead')]:[]),...(kind==='cost'?[t('detailKnown')]:[])]);
-      const displayRows=[{label:t(titles[kind]),value},...rows.filter(row=>!hiddenLabels.has(row.label)&&row.label!==t('detailSource'))].slice(0,4);
-      const moreRows=rows.filter(row=>row.label===t('detailSource')||(!hiddenLabels.has(row.label)&&!displayRows.some(display=>display.label===row.label&&display.value===row.value)));
-      if(kind==='cost'&&cost?.components){const breakdown=Object.entries({input:'costInput',output:'costOutput',cacheRead:'costRead',cacheWrite:'costWrite'}).map(([key,label])=>({label:t(label),value:moneyList(Object.fromEntries(Object.entries(cost.components).map(([currency,items])=>[currency,items[key]])))||'—'}));displayRows.splice(0,displayRows.length,{label:t('cost'),value},...breakdown);if(cost.unknown)displayRows.push({label:t('detailUnknown'),value:count(cost.unknown)});}
-      if(kind==='cache'&&cache){const percent=ratio=>numeric(ratio)?`${(ratio*100).toFixed(1)}%`:'—';const accounting=stats.cacheAccounting;displayRows.splice(0,displayRows.length,{label:t('cacheLast'),value:percent(last?.cache?.ratio)},{label:t('cacheRecent'),value:percent(cache.weightedRatio)},{label:t('cacheLifetime'),value:percent(accounting?.input>0?accounting.read/accounting.input:null)},{label:t('cacheMissing'),value:`${cache.missing??0} / ${cache.total??0}`});notes.push(t('cacheDenominator'),t('cacheObservedHelp'));moreRows.push({label:t('cacheObserved'),value:percent(cache.observedRatio)},{label:t('cacheCoverage'),value:accounting?`${accounting.reported} / ${accounting.reported+accounting.missing}`:'—'});}
+      row('detailScope',t(kind==='clock'?'metricLastCompleted':kind==='thought'?'detailLastRequest':kind==='speed'?'briefSpeed':'detailSession'));
+      const displayRows=[{label:t(titles[kind]),value},...rows.filter(row=>![t('detailScope'),t('detailSource')].includes(row.label))].slice(0,kind==='clock'?5:4);
+      const moreRows=rows.filter(row=>row.label!==t('detailScope')&&!displayRows.includes(row));
+      if(kind==='cost'&&cost?.components&&Object.keys(cost.components).length){
+        const breakdown=Object.entries({input:'costInput',output:'costOutput',cacheRead:'costRead',cacheWrite:'costWrite'}).map(([key,label])=>({label:t(label),value:moneyList(Object.fromEntries(Object.entries(cost.components).map(([currency,items])=>[currency,items[key]])))||t('detailMissing')}));
+        displayRows.splice(0,displayRows.length,{label:t('cost'),value},...breakdown);if(cost.unknown)displayRows.push({label:t('detailUnknown'),value:count(cost.unknown)});
+      }
+      if(kind==='cache'&&cache?.total>0){
+        const percent=(ratio,fallback=t('detailMissing'))=>numeric(ratio)?`${(ratio*100).toFixed(1)}%`:fallback;
+        const accounting=stats?.cacheAccounting;
+        const coverage=(part,total)=>numeric(part)&&numeric(total)?`${part} / ${total}`:t('detailMissing');
+        const ratioAbsent=cache.reported===0?t('metricUnreported'):t('detailMissing');
+        displayRows.splice(0,displayRows.length,{label:t('cacheLast'),value:percent(last?.cache?.ratio,last?.cache?.cacheReported?t('detailMissing'):last?t('metricUnreported'):lastMissing)},{label:t('cacheRecent'),value:percent(cache.weightedRatio,ratioAbsent)},{label:t('cacheLifetime'),value:percent(accounting?.input>0&&numeric(accounting.read)?accounting.read/accounting.input:null,accounting?.reported===0?t('metricUnreported'):t('detailMissing'))},{label:t('cacheMissing'),value:coverage(cache.missing,cache.total)});
+        notes.push(t('cacheDenominator'),t('cacheObservedHelp'));
+        moreRows.push({label:t('cacheObserved'),value:percent(cache.reported===0?null:cache.observedRatio,ratioAbsent)},{label:t('cacheCoverage'),value:coverage(accounting?.reported,accounting?.reported+accounting?.missing)});
+        for(const detail of rows)if(detail.label!==t('detailScope')&&!moreRows.includes(detail))moreRows.push(detail);
+      }
+      if(loadState==='stale')notes.push(t('metricReadFailed'));
       const briefKey={speed:'briefSpeed',model:'briefModel',clock:'briefClock',thought:'briefThought',input:'briefInput',output:'briefOutput',cache:'briefCache',cost:'briefCost'}[kind];
-      return {kind,title:t(titles[kind]),value,summary:t(kind==='speed'&&speed?.estimated?'detailLiveSpeed':summaries[kind]),rows,notes,displayRows,moreRows,brief:t(kind==='speed'&&speed?.estimated?'speedLive':briefKey)};
+      const brief=t(kind==='speed'&&speed?.estimated?'speedLive':briefKey);
+      return {kind,title:t(titles[kind]),value,summary:t(kind==='speed'&&speed?.estimated?'detailLiveSpeed':summaries[kind]),rows,notes,displayRows,moreRows,brief};
     }
 
     function popoverPosition(anchor,panel,viewport,{gap=8,padding=12}={}){
@@ -370,18 +440,48 @@ window.__ModuleLoader__.load({
     function replyDraftCanApply(before,after){return replyDraftReady(after)&&before.sessionId===after.sessionId&&before.sourceMessageId===after.sourceMessageId&&before.actions===after.actions&&before.editor===after.editor&&before.touch===after.touch&&before.epoch===after.epoch&&before.input.draftRev===after.input.draftRev&&before.input.attachmentIds===after.input.attachmentIds;}
     async function generateReplyDraft({read,call,automatic=false}){
      const before=read();if(!replyDraftReady(before))return null;
-     const span=before.actions.captureInsertion();if(span.start!==0||span.end!==0||span.draftRev!==before.input.draftRev)return null;
+     const span=before.actions.captureInsertion();if(!span||span.start!==0||span.end!==0||span.draftRev!==before.input.draftRev)return null;
      const result=await call('reply-draft',{sessionId:before.sessionId,sourceMessageId:before.sourceMessageId,automatic});
-     if(!result||typeof result.text!=='string'||!result.text.trim()||result.reasoningEffort!=='low'||result.sourceMessageId!==before.sourceMessageId)throw Error('Invalid reply draft response');
-     return replyDraftCanApply(before,read())?{before,span,result}:null;
+     if(!replyDraftCanApply(before,read()))return null;
+     if(!result||result.reasoningEffort!=='low'||result.sourceMessageId!==before.sourceMessageId||result.sent===true)throw Error('Invalid reply draft response');
+     if(result.kind==='none'){
+      if(result.sent!==false||result.text!=null)throw Error('Invalid abstention response');
+      return {kind:'none'};
+     }
+     if(typeof result.text!=='string'||!result.text.trim())throw Error('Invalid reply draft response');
+     return {before,span,result};
     }
-    function acceptReplyDraft(candidate,state){return !!candidate&&replyDraftCanApply(candidate.before,state)&&candidate.before.actions.insertText(candidate.result.text,candidate.span);}
+    function applyReplyDraftOutcome(result,automatic,showCandidate,showNoCandidate){
+     if(!result)return;
+     if(result.kind==='none'){if(!automatic)showNoCandidate();return;}
+     showCandidate(result);
+    }
+    // Restored candidates share their result identity. Consume synchronously before
+    // invoking the native edit, even when it reenters the UI or refuses the CAS.
+    const closedReplyOffers=new WeakSet();
+    function noteReplyFeedback(call,candidate,event){
+     const {offerId,sourceMessageId}=candidate.result;
+     if(typeof call!=='function'||typeof offerId!=='string'||!offerId||sourceMessageId!==candidate.before.sourceMessageId)return;
+     try{Promise.resolve(call('reply-feedback',{sessionId:candidate.before.sessionId,sourceMessageId,offerId,event})).catch(()=>{});}catch{/* An optional observation cannot change a completed UI action. */}
+    }
+    function acceptReplyDraft(candidate,state,call){
+     if(!candidate?.result||closedReplyOffers.has(candidate.result)||!replyDraftCanApply(candidate.before,state))return false;
+     closedReplyOffers.add(candidate.result);
+     let inserted=false;
+     try{inserted=candidate.before.actions.insertText(candidate.result.text,candidate.span)===true;}catch{/* The native editor can disappear. */}
+     if(inserted)noteReplyFeedback(call,candidate,'inserted');
+     return inserted;
+    }
+    function dismissReplyDraft(candidate,state,call){
+     if(!candidate?.result||closedReplyOffers.has(candidate.result)||!replyDraftCanApply(candidate.before,state))return false;
+     closedReplyOffers.add(candidate.result);noteReplyFeedback(call,candidate,'dismissed');return true;
+    }
     function restoreReplyCandidate(candidate,state){
-     if(!candidate||candidate.before.sessionId!==state.sessionId||candidate.before.sourceMessageId!==state.sourceMessageId||candidate.before.actions!==state.actions||candidate.before.editor!==state.editor||candidate.before.epoch!==state.epoch||!replyDraftReady(state))return null;
-     const span=state.actions.captureInsertion();if(span.start!==0||span.end!==0||span.draftRev!==state.input.draftRev)return null;
+     if(!candidate||closedReplyOffers.has(candidate.result)||candidate.before.sessionId!==state.sessionId||candidate.before.sourceMessageId!==state.sourceMessageId||candidate.before.actions!==state.actions||candidate.before.editor!==state.editor||candidate.before.epoch!==state.epoch||!replyDraftReady(state))return null;
+     const span=state.actions.captureInsertion();if(!span||span.start!==0||span.end!==0||span.draftRev!==state.input.draftRev)return null;
      return {...candidate,before:state,span};
     }
-    function replyDraftTab(event){return event.key==='Tab'&&!event.shiftKey&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&!event.isComposing&&!event.repeat;}
+    function replyDraftTab(event){return event.key==='Tab'&&!event.shiftKey&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&!event.isComposing&&event.keyCode!==229&&!event.defaultPrevented&&!event.repeat;}
     function scheduleReplyDraft({ready,auto,delaySeconds,sourceMessageId,attempted,run,set=setTimeout,clear=clearTimeout}){
      if(!ready||!auto||!sourceMessageId||attempted.has(sourceMessageId)||!Number.isInteger(delaySeconds)||delaySeconds<0||delaySeconds>60)return()=>{};
      const timer=set(()=>{if(attempted.has(sourceMessageId))return;attempted.add(sourceMessageId);run();},delaySeconds*1000);return()=>clear(timer);
@@ -398,14 +498,41 @@ window.__ModuleLoader__.load({
      const run=async()=>{try{const value=await call('reply-options',{});if(active)success(value);}catch(error){if(!active)return;failure(error);if(attempt<3)timer=set(run,[1000,3000,8000][attempt++]);}};
      run();return()=>{active=false;clear(timer);};
     }
-    function replySuggestionStyles(){return `.atelier-reply-draft{position:relative;display:inline-flex;align-items:center;gap:4px;font:inherit;color:var(--dsw-alias-label-secondary)}.atelier-reply-draft button{font:inherit;color:inherit;background:transparent;border:0;border-radius:8px;padding:5px 8px;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}.atelier-reply-draft button:hover{background:var(--dsw-alias-interactive-bg-hover)}.atelier-reply-draft button:disabled{opacity:.45;cursor:default}.atelier-reply-settings{position:absolute;bottom:calc(100% + 10px);left:0;width:min(310px,75vw);box-sizing:border-box;padding:14px;z-index:25;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-specific-input-major);box-shadow:var(--dsw-elevation-soft);display:grid;gap:14px;font-size:13px}.atelier-reply-settings header,.atelier-reply-settings footer{display:flex;justify-content:space-between;align-items:center}.atelier-reply-settings label{display:flex;align-items:center;gap:8px}.atelier-reply-settings .atelier-reply-model-label{display:grid;gap:6px}.atelier-reply-settings input[type=number]{width:64px}.atelier-reply-settings select{width:100%;min-width:0;padding:7px;border-radius:6px;font:inherit;color:inherit;background:var(--dsw-specific-input-major);border:1px solid var(--dsw-alias-border-l2)}.atelier-reply-settings small{line-height:1.5;color:var(--dsw-alias-label-tertiary)}[data-composer-card]:has([data-atelier-reply-candidate]) [data-composer-placeholder]{visibility:hidden}.atelier-reply-candidate{position:absolute;top:12px;left:14px;right:8px;box-sizing:border-box;pointer-events:none;color:var(--dsw-alias-label-secondary);font:inherit;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;max-height:var(--dsh-composer-text-max-height,260px);overflow:auto;z-index:2}.atelier-reply-candidate-text{min-width:0;white-space:pre-wrap}.atelier-candidate-tab-space{display:inline-block;width:50px;height:1px}.atelier-reply-candidate>.atelier-accept-suggestion{position:absolute;right:8px;bottom:0}.atelier-accept-suggestion{pointer-events:auto;cursor:pointer;border:1px solid var(--dsw-alias-border-l2);border-radius:5px;background:var(--dsw-specific-input-major);color:var(--dsw-alias-label-secondary);padding:0 5px;font:inherit;font-size:11px;line-height:22px}.atelier-accept-suggestion:hover{background:var(--dsw-alias-interactive-bg-hover)}.atelier-accept-suggestion:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}.atelier-reply-error{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}`;}
+    function replySuggestionStyles(){return `.atelier-reply-settings{max-height:min(75vh,34rem);overflow-y:auto}.atelier-reply-style{min-width:0;margin:0;padding:6px;border:1px solid var(--dsw-alias-border-l2)}.atelier-reply-style ul{margin:4px 0;padding-inline-start:1.2em;overflow-wrap:anywhere}.atelier-reply-draft{position:relative;display:inline-flex;align-items:center;gap:4px;font:inherit;color:var(--dsw-alias-label-secondary)}.atelier-reply-draft button{font:inherit;color:inherit;background:transparent;border:0;border-radius:8px;padding:5px 8px;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}.atelier-reply-draft button:hover{background:var(--dsw-alias-interactive-bg-hover)}.atelier-reply-draft button:disabled{opacity:.45;cursor:default}.atelier-reply-settings{position:absolute;bottom:calc(100% + 10px);left:0;width:min(310px,75vw);box-sizing:border-box;padding:14px;z-index:25;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-specific-input-major);box-shadow:var(--dsw-elevation-soft);display:grid;gap:14px;font-size:13px}.atelier-reply-settings header,.atelier-reply-settings footer{display:flex;justify-content:space-between;align-items:center}.atelier-reply-settings label{display:flex;align-items:center;gap:8px}.atelier-reply-settings .atelier-reply-model-label{display:grid;gap:6px}.atelier-reply-settings input[type=number]{width:64px}.atelier-reply-settings select{width:100%;min-width:0;padding:7px;border-radius:6px;font:inherit;color:inherit;background:var(--dsw-specific-input-major);border:1px solid var(--dsw-alias-border-l2)}.atelier-reply-settings small{line-height:1.5;color:var(--dsw-alias-label-tertiary)}[data-composer-card]:has([data-atelier-reply-candidate]) [data-composer-placeholder]{visibility:hidden}.atelier-reply-candidate{position:absolute;top:12px;left:14px;right:8px;box-sizing:border-box;pointer-events:none;color:var(--dsw-alias-label-secondary);font:inherit;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;max-height:var(--dsh-composer-text-max-height,260px);overflow:auto;z-index:2}.atelier-reply-candidate-text{min-width:0;white-space:pre-wrap}.atelier-candidate-tab-space{display:inline-block;width:50px;height:1px}.atelier-reply-candidate>.atelier-accept-suggestion{position:absolute;right:8px;bottom:0}.atelier-accept-suggestion{pointer-events:auto;cursor:pointer;border:1px solid var(--dsw-alias-border-l2);border-radius:5px;background:var(--dsw-specific-input-major);color:var(--dsw-alias-label-secondary);padding:0 5px;font:inherit;font-size:11px;line-height:22px}.atelier-accept-suggestion:hover{background:var(--dsw-alias-interactive-bg-hover)}.atelier-accept-suggestion:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}.atelier-reply-error{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}`;}
+    const styleIntentNames=Object.freeze({plan:['方案确认','Plan confirmation'],accept:['验收通过','Acceptance'],advance:['推进下一步','Next step'],remind:['补交遗漏','Missing deliverable'],answer:['已有决定','Prior decision']});
+    async function requestReplyStyle(call,op){
+     if(!['read','enable','disable','clear'].includes(op))throw Error('Invalid reply style action');
+     const value=await call('reply-style',{op});
+     if(typeof value?.enabled!=='boolean'||!Array.isArray(value.styles)||value.styles.length>5||value.styles.some(s=>!s||!Object.hasOwn(styleIntentNames,s.intent)||!['short','medium'].includes(s.brevity)||(s.opener!=null&&(typeof s.opener!=='string'||s.opener.length>64))))throw Error('Invalid reply style response');
+     return {enabled:value.enabled,styles:value.enabled?value.styles.map(({intent,brevity,opener})=>({intent,brevity,...(opener?{opener}:{})})):[]};
+    }
     function installReplyDraft(ctx,React,call){
      const h=React.createElement,views=new Map();
+     function ReplyStylePreferences({t,onChanged}){
+      const [value,show]=React.useState(null),[busy,setBusy]=React.useState(false),[failed,setFailed]=React.useState(false);
+      const request=React.useRef(null),alive=React.useRef(false);
+      async function perform(op){
+       if(!alive.current||request.current)return;
+       const token={};request.current=token;setBusy(true);setFailed(false);
+       try{const next=await requestReplyStyle(call,op);if(alive.current&&request.current===token){show(next);if(op!=='read')onChanged();}}
+       catch{if(alive.current&&request.current===token){show(null);setFailed(true);}}
+       finally{if(alive.current&&request.current===token){request.current=null;setBusy(false);}}
+      }
+      React.useEffect(()=>{alive.current=true;void perform('read');return()=>{alive.current=false;request.current=null;};},[]);
+      return h('fieldset',{className:'atelier-reply-style'},h('legend',null,t('跨会话表达偏好','Cross-session writing style')),
+       !value?h('small',{role:'status'},failed?t('无法读取表达偏好。','Writing preferences unavailable.'):t('正在读取…','Loading…')):h(React.Fragment,null,
+        h('label',null,h('input',{type:'checkbox',checked:value.enabled,disabled:busy,onChange:e=>void perform(e.target.checked?'enable':'disable')}),t('学习简短表达偏好','Learn compact writing preferences')),
+        h('small',null,t('独立保存并立即生效；关闭会停止学习并清除已存偏好。','Changes apply immediately. Turning this off stops learning and clears saved preferences.')),
+        value.enabled&&(value.styles.length?h('ul',null,value.styles.map(({intent,brevity,opener})=>h('li',{key:intent},t(...styleIntentNames[intent]),' · ',brevity==='short'?t('简短','Short'):t('适中','Medium'),opener?' · '+t('起句：','Opener: ')+opener:''))):h('small',null,t('暂无已学习偏好。','No learned preferences yet.'))),
+        value.enabled&&h('button',{type:'button',disabled:busy,onClick:()=>void perform('clear')},t('清空已学偏好（保持开启）','Clear learned preferences (keep enabled)'))),
+       failed&&h('button',{type:'button',disabled:busy,onClick:()=>void perform('read')},t('重新读取','Retry')));
+     }
      function channel(id){if(!views.has(id))views.set(id,{text:'',accept:null,listeners:new Set()});return views.get(id);}
      function publish(id,text,accept=null){const view=channel(id);if(view.text===text&&view.accept===accept)return;view.text=text;view.accept=accept;for(const fn of view.listeners)fn();}
      function Candidate(props){
       const view=channel(props.sessionId),root=React.useRef(null),token=React.useId().replace(/[^a-zA-Z0-9_-]/g,''),[geometry,setGeometry]=React.useState(null),[height,setHeight]=React.useState(0);
-      const text=React.useSyncExternalStore(fn=>{view.listeners.add(fn);return()=>view.listeners.delete(fn);},()=>view.text);
+      const accept=React.useSyncExternalStore(fn=>{view.listeners.add(fn);return()=>view.listeners.delete(fn);},()=>view.accept);
+      const text=view.text;
       React.useLayoutEffect(()=>{
        if(!text||!root.current){setHeight(0);return;}
        const card=root.current.closest('[data-composer-card]'),editor=card?.querySelector('[data-composer-input]');if(!editor)return;
@@ -415,7 +542,7 @@ window.__ModuleLoader__.load({
       React.useLayoutEffect(()=>{if(!text||!root.current)return;const element=root.current;const measure=()=>setHeight(Math.ceil(element.getBoundingClientRect().height));measure();const observer=new ResizeObserver(measure);observer.observe(element);return()=>observer.disconnect();},[text,geometry]);
       return text?h('div',{ref:root,'data-atelier-reply-candidate':token,className:'atelier-reply-candidate','aria-live':'polite',style:geometry?{left:geometry.left,top:geometry.top,width:geometry.width,font:geometry.font,lineHeight:geometry.lineHeight,letterSpacing:geometry.letterSpacing,padding:geometry.padding,wordBreak:geometry.wordBreak,overflowWrap:geometry.overflowWrap}:undefined},
        h('style',null,`[data-composer-card]:has([data-atelier-reply-candidate="${token}"]) :is([data-input-scroll],[data-composer-input]){min-height:${height}px}`),
-       h('div',{className:'atelier-reply-candidate-text'},text,h('span',{'aria-hidden':true,className:'atelier-candidate-tab-space'})),h('button',{type:'button',className:'atelier-accept-suggestion','data-atelier-accept-suggestion':'',onClick:()=>view.accept?.(),'aria-label':'采纳建议到输入框',title:'点击或按Tab采纳，不发送'},'Tab ↹')):null;
+       h('div',{className:'atelier-reply-candidate-text'},text,h('span',{'aria-hidden':true,className:'atelier-candidate-tab-space'})),h('button',{type:'button',className:'atelier-accept-suggestion','data-atelier-accept-suggestion':'',onClick:()=>accept?.(),'aria-label':'采纳建议到输入框',title:'点击或按Tab采纳，不发送'},'Tab ↹')):null;
      }
      function ReplyDraft(props){
       React.useSyncExternalStore(fn=>ctx.locale.subscribe(fn),()=>ctx.locale.getSnapshot());const zh=ctx.locale.getSnapshot().active.startsWith('zh'),t=(cn,en)=>zh?cn:en;
@@ -428,25 +555,31 @@ window.__ModuleLoader__.load({
       const read=()=>({...live.current,...(watch.current?.read()??{editable:false,composing:true}),epoch:epoch.current});
       const hide=()=>{candidate.current=null;publish(props.sessionId,'');};
       const drop=()=>{cachedCandidate.current=null;hide();};
-      function acceptCandidate(){const chosen=candidate.current;if(!chosen)return false;const state=read();hide();return acceptReplyDraft(chosen,state);}
+      function acceptCandidate(expected){const chosen=candidate.current;if(!chosen||chosen!==expected)return false;const state=read();drop();return acceptReplyDraft(chosen,state,call);}
+      function displayCandidate(offer){cachedCandidate.current=offer;candidate.current=offer;publish(props.sessionId,offer.result.text,()=>acceptCandidate(offer));}
       React.useLayoutEffect(()=>{
        mounted.current=true;epoch.current++;flight.current=false;setBusy(false);drop();setMessage('');attempted.current=new Set();
        const editor=anchor.current?.closest('[data-composer-card]')?.querySelector('[data-composer-input]');
        watch.current=editor?observeReplyDraftEditor(editor,()=>{hide();if(mounted.current)rerender(n=>n+1);}):null;
-       const keys=event=>{if(event.key==='Escape'){drop();return;}if(!replyDraftTab(event)||!candidate.current)return;const state=read();if(state.editor!==event.target||!replyDraftCanApply(candidate.current.before,state)){drop();return;}event.preventDefault();event.stopImmediatePropagation();acceptCandidate();};
-       editor?.addEventListener('keydown',keys,true);
+       const keys=event=>{
+        if(event.defaultPrevented||event.isComposing||event.keyCode===229)return;
+        const chosen=candidate.current;if(!chosen)return;const state=read();if(state.editor!==event.target)return;
+        if(event.key==='Escape'){if(dismissReplyDraft(chosen,state,call))drop();return;}
+        if(replyDraftTab(event)&&acceptCandidate(chosen)){event.preventDefault();event.stopImmediatePropagation();}
+       };
+       editor?.addEventListener('keydown',keys);
        const visibility=()=>{rerender(n=>n+1);};document.addEventListener('visibilitychange',visibility);rerender(n=>n+1);
-       return()=>{mounted.current=false;epoch.current++;drop();watch.current?.dispose();watch.current=null;editor?.removeEventListener('keydown',keys,true);document.removeEventListener('visibilitychange',visibility);};
+       return()=>{mounted.current=false;epoch.current++;drop();watch.current?.dispose();watch.current=null;editor?.removeEventListener('keydown',keys);document.removeEventListener('visibilitychange',visibility);};
       },[props.sessionId,props.inputActions]);
       React.useEffect(()=>loadReplyOptions({call,success:value=>{setOptions(value);setForm({auto:value.auto,delaySeconds:value.delaySeconds,provider:value.provider??'',model:value.model??''});setOptionsError('');},failure:error=>setOptionsError(t('草稿设置读取失败：','Draft settings unavailable: ')+String(error.message??error))}),[props.sessionId,settingsOpen]);
       React.useEffect(()=>{if(!settingsOpen)return;let active=true;call('reply-models',{}).then(value=>{if(active){setModels(value.items);setRecommended(value.recommended);}}).catch(error=>active&&setMessage(String(error.message??error)));return()=>{active=false;};},[settingsOpen]);
-      React.useEffect(()=>{const saved=cachedCandidate.current;if(!saved)return;const current=read();if(saved.before.sourceMessageId!==current.sourceMessageId||saved.before.sessionId!==current.sessionId||saved.before.epoch!==current.epoch||!replyDraftSessionReady(current.session)){drop();return;}const restored=restoreReplyCandidate(saved,current);if(restored){candidate.current=restored;publish(props.sessionId,restored.result.text,acceptCandidate);}else hide();},[input,session,sourceMessageId,tick]);
+      React.useEffect(()=>{const saved=cachedCandidate.current;if(!saved)return;const current=read();if(saved.before.sourceMessageId!==current.sourceMessageId||saved.before.sessionId!==current.sessionId||saved.before.epoch!==current.epoch||!replyDraftSessionReady(current.session)){drop();return;}const restored=restoreReplyCandidate(saved,current);if(restored)displayCandidate(restored);else hide();},[input,session,sourceMessageId,tick]);
       async function generate(automatic=false){
        if(flight.current||!replyDraftReady(read())||(automatic&&document.visibilityState!=='visible'))return;
-       flight.current=true;setBusy(true);drop();setMessage('');const token=epoch.current;
-       try{const result=await generateReplyDraft({read,call,automatic});if(!mounted.current||token!==epoch.current)return;if(result){cachedCandidate.current=result;candidate.current=result;publish(props.sessionId,result.result.text,acceptCandidate);}}
+       const ticket={};flight.current=ticket;setBusy(true);drop();setMessage('');const token=epoch.current;
+       try{const result=await generateReplyDraft({read,call,automatic});if(!mounted.current||token!==epoch.current)return;applyReplyDraftOutcome(result,automatic,displayCandidate,()=>setMessage(t('暂无合适的回复建议。','No suitable reply suggestion.')));}
        catch(error){if(automatic&&String(error.message??error).includes('already-attempted'))return;if(mounted.current&&token===epoch.current)setMessage(t('生成失败：','Generation failed: ')+String(error.message??error));}
-       finally{if(mounted.current){flight.current=false;setBusy(false);}}
+       finally{if(mounted.current&&flight.current===ticket){flight.current=false;setBusy(false);}}
       }
       const state=read(),ready=replyDraftReady(state)&&document.visibilityState==='visible';
       React.useEffect(()=>scheduleReplyDraft({ready:ready&&!busy&&!settingsOpen&&!candidate.current,auto:!optionsError&&options?.auto===true,delaySeconds:options?.delaySeconds,sourceMessageId,attempted:attempted.current,run:()=>generate(true)}),[ready,busy,settingsOpen,sourceMessageId,input,session,tick,options,optionsError]);
@@ -460,8 +593,8 @@ window.__ModuleLoader__.load({
          form?h(React.Fragment,null,h('label',null,h('input',{type:'checkbox',checked:form.auto,disabled:saving,onChange:event=>setForm({...form,auto:event.target.checked})}),t('空闲时自动生成','Generate automatically when idle')),
          h('label',null,t('等待时间','Idle delay'),h('input',{type:'number',min:0,max:60,step:1,value:form.delaySeconds,disabled:saving,onChange:event=>setForm({...form,delaySeconds:event.target.value===''?'':Number(event.target.value)})}),t('秒','seconds')),
          h('label',{className:'atelier-reply-model-label'},t('建议专用模型','Suggestion model'),h('select',{value:choice,disabled:saving,onChange:event=>{const[provider,model]=JSON.parse(event.target.value);setForm({...form,provider,model});}},h('option',{value:JSON.stringify(['',''])},recommended?t('默认推荐：','Recommended: ')+recommended.model:t('默认推荐Luna（未配置）','Luna recommended (not configured)')),form.model&&!models.some(item=>item.provider===form.provider&&item.model===form.model)&&h('option',{value:choice},form.provider+' / '+form.model+' '+t('（当前不可用）','(unavailable)')),models.map(item=>h('option',{key:JSON.stringify([item.provider,item.model]),value:JSON.stringify([item.provider,item.model])},item.provider+' / '+item.name)))),
-         h('small',null,t('独立low请求，可能收费；不会修改对话模型。候选按Tab采纳，0–60秒，每条回复自动一次。','Separate low request; may incur charges. Conversation model unchanged. Tab accepts; 0–60s; one auto attempt per reply.')),
-         h('footer',null,h('button',{type:'button',disabled:busy||!replyDraftReady(state),onClick:()=>{setSettingsOpen(false);generate(false);},'data-atelier-reply-draft-button':''},t('立即生成','Generate now')),h('button',{type:'submit',disabled:saving||!Number.isInteger(form.delaySeconds)||form.delaySeconds<0||form.delaySeconds>60},saving?t('保存中…','Saving…'):t('保存','Save')))):h('small',null,optionsError||t('读取设置…','Loading settings…'))),
+         h('small',null,t('独立 low 请求可能收费，即使不显示建议。Tab 只填入；同一回复自动尝试一次。','One low-effort call may incur charges even if no suggestion appears. Tab inserts only; one automatic attempt per reply.')),
+         h('footer',null,h('button',{type:'button',disabled:busy||!replyDraftReady(state),onClick:()=>{setSettingsOpen(false);generate(false);},'data-atelier-reply-draft-button':''},t('立即生成','Generate now')),h('button',{type:'submit',disabled:saving||!Number.isInteger(form.delaySeconds)||form.delaySeconds<0||form.delaySeconds>60},saving?t('保存中…','Saving…'):t('保存','Save')))):h('small',null,optionsError||t('读取设置…','Loading settings…')),h(ReplyStylePreferences,{t,onChanged:()=>{epoch.current++;drop();}})),
         h('span',{role:'status',className:'atelier-reply-error',title:optionsError||message},optionsError||message));
       }
       const cleanups=[ctx.slots.inject('conversation.input.left',()=>ctx.slots.register({name:'conversation.input.left',id:'atelier-reply-draft',order:40},ReplyDraft)),ctx.slots.inject('conversation.input.overlay',()=>ctx.slots.register({name:'conversation.input.overlay',id:'atelier-reply-candidate',order:40},Candidate))];return()=>{for(const dispose of cleanups)dispose();views.clear();};
@@ -516,7 +649,7 @@ window.__ModuleLoader__.load({
           let stopped=false;let pollTimer;let lastReport=0;
           activity=installChatActivity(ctx.locale,{onDiagnostic:value=>{
             if(stopped||Date.now()-lastReport<5000)return;lastReport=Date.now();
-            call('client-report',{runtime:{...value,build:'atelier-1.7.0'}}).catch(error=>console.error('[atelier] client diagnostic:',error));
+            call('client-report',{runtime:{...value,build:'atelier-1.7.1'}}).catch(error=>console.error('[atelier] client diagnostic:',error));
           }});
           async function refreshDisplay(){
             try{const display=await call('display');if(!stopped){activity.configure(display);updateSidebar(display);}}catch(error){console.error('[atelier] display settings:',error);}
@@ -536,7 +669,7 @@ window.__ModuleLoader__.load({
           const[stop,setStop]=React.useState(null);const hotRef=React.useRef(new Set());hotRef.current=new Set(options.snap?Object.values(summaries??{}).filter(row=>sessionRecency(row,now).hot).map(row=>row.id):[]);
           React.useEffect(()=>observeRecentStops(document,()=>hotRef.current,setStop),[]);
           const result=React.useMemo(()=>recentSessionStyles(Object.values(summaries??{}),now,options,stop),[summaries,now,options,stop]);
-          React.useEffect(()=>{call('client-report',{runtime:{build:'atelier-1.7.0',sidebar:{recent:result.recent,hot:result.hot,marks:options.marks,snap:options.snap,mode:result.mode}}}).catch(error=>console.error('[atelier] sidebar diagnostic:',error));},[result.recent,result.hot,options]);
+          React.useEffect(()=>{call('client-report',{runtime:{build:'atelier-1.7.1',sidebar:{recent:result.recent,hot:result.hot,marks:options.marks,snap:options.snap,mode:result.mode}}}).catch(error=>console.error('[atelier] sidebar diagnostic:',error));},[result.recent,result.hot,options]);
           return h('style',{'data-atelier-sidebar':'recent-v1'},result.css);
         }
         function ActivityMonitor(props){
@@ -618,29 +751,40 @@ window.__ModuleLoader__.load({
         }
         function Status(props) {
           const t=useT();const {value,error,stats,running,now,liveSpeed}=useStatus(props);
-          const last=value?.live?.[0]??value?.last;const liveRecord=running?(liveSpeed?.live??value?.live??[]).filter(row=>row.purpose==null||row.purpose==='conversation').sort((a,b)=>(b.startedAt??0)-(a.startedAt??0))[0]:null;const liveRate=liveOutputThroughput(liveRecord,liveSpeed?liveSpeed.sampledAt+Math.max(0,now-liveSpeed.receivedAt):now);const speed=liveRate?{...liveRate,model:liveRecord.model,provider:liveRecord.provider}:value?.speed??null;
+          const loadState=error?(value?'stale':'error'):value?'ready':'loading';
+          const last=value&&Object.hasOwn(value,'lastCompleted')?value.lastCompleted:conversationRequest(value?.last,true)?value.last:null;
+          const clockLive=liveSpeed?.live;
+          const current=running?((Array.isArray(clockLive)&&clockLive.every(row=>Object.hasOwn(row,'firstChunkAt'))?clockLive:value?.live??[])
+            .filter(row=>conversationRequest(row,false)).sort((a,b)=>b.startedAt-a.startedAt)[0]??null):null;
+          const liveRecord=running?(liveSpeed?.live??value?.live??[]).filter(row=>conversationRequest(row,false)).sort((a,b)=>b.startedAt-a.startedAt)[0]:null;
+          const liveRate=liveOutputThroughput(liveRecord,liveSpeed?liveSpeed.sampledAt+Math.max(0,now-liveSpeed.receivedAt):now);
+          const speed=liveRate?{...liveRate,model:liveRecord.model,provider:liveRecord.provider}:value?.speed??null;
           const model=stats?.model||last?.model||t('unavailable');const provider=stats?.provider||last?.provider||'—';
-          const timing=sessionTiming(stats??{},running,now);const elapsed=timing.turnMs;
-          const thought=(last?.purpose==='conversation'&&last.reasoningStartedAt!=null?last:null)??value?.thought??null;const reasoning=thought?.reasoningStartedAt!=null?(thought.reasoningEndedAt??now)-thought.reasoningStartedAt:null;
-          const usage=stats?.usage??{};const full=n=>Number(n??0).toLocaleString();
-          const costs=costLabel(value?.cost,t);
+          const timing=sessionTiming(stats??{},running,now);
+          const elapsed=stats&&(stats.turns!==0||running)?timing.turnMs:null;
+          const totalElapsed=elapsed===null?null:timing.totalMs;
+          const thought=(current?.reasoningStartedAt!=null?current:null)??value?.thought??last;
+          const reasoning=thought?.reasoningStartedAt!=null?(thought.reasoningEndedAt??thought.endedAt??(thought.state==='streaming'?now:NaN))-thought.reasoningStartedAt:null;
+          const usage=Object.fromEntries(['inputTokens','outputTokens','cacheReadTokens'].map(key=>[key,reportedMetricUsage(stats,key)]));
+          const full=n=>n==null?t(loadState==='loading'?'metricLoading':loadState==='error'?'metricReadFailed':last||stats?.attempts>0?'metricUnreported':'metricEmpty'):`${n.toLocaleString()} tokens`;
+          const costs=value?.cost&&(Object.keys(value.cost.totals??{}).length||value.cost.unknown>0)?costLabel(value.cost,t):'—';
           const [opened,setOpened]=React.useState(null);const popoverId=React.useId();const openedRef=React.useRef(null);openedRef.current=opened;
           const closeDetails=React.useCallback((restoreFocus=false)=>{const current=openedRef.current;setOpened(null);if(restoreFocus&&current?.anchor?.isConnected)current.anchor.focus({preventScroll:true});},[]);
           const openDetails=kind=>event=>{const anchor=event.currentTarget;setOpened(current=>current?.kind===kind?null:{kind,anchor});};
-          const detail=opened?metricDetail(opened.kind,{stats,last:opened.kind==='thought'?thought:last,speed,cost:value?.cost,cache:value?.cache,running,now},t):null;
+          const detail=opened?metricDetail(opened.kind,{stats,last:opened.kind==='thought'?thought:last,current,speed,cost:value?.cost,cache:value?.cache,loadState,running,now},t):null;
           React.useEffect(()=>{setOpened(null);},[props.sessionId]);
           const clickable=kind=>({onClick:openDetails(kind),expanded:opened?.kind===kind,controls:popoverId});
           React.useEffect(()=>{
-            call('client-report',{runtime:{build:'atelier-1.7.0',footer:{mode:'metrics-only',iconCount:8,speed:speed?.label??'—',family:modelFamily(model),model,input:compactNumber(usage.inputTokens),output:compactNumber(usage.outputTokens),cache:compactNumber(usage.cacheReadTokens),elapsed:compactDuration(elapsed),cost:costs,animation:modelFamily(model)==='gpt'?'orbital':'model-icon',clickable:true,popoverKind:opened?.kind??'',popoverNative:typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype.showPopover==='function'}}}).catch(error=>console.error('[atelier] footer diagnostic:',error));
+            call('client-report',{runtime:{build:'atelier-1.7.1',footer:{mode:'metrics-only',iconCount:8,speed:speed?.label??'—',family:modelFamily(model),model,input:compactNumber(usage.inputTokens),output:compactNumber(usage.outputTokens),cache:compactNumber(usage.cacheReadTokens),elapsed:compactDuration(elapsed),cost:costs,animation:modelFamily(model)==='gpt'?'orbital':'model-icon',clickable:true,popoverKind:opened?.kind??'',popoverNative:typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype.showPopover==='function'}}}).catch(error=>console.error('[atelier] footer diagnostic:',error));
           },[model,usage.inputTokens,usage.outputTokens,usage.cacheReadTokens,running,costs,speed?.label,opened?.kind]);
           return h('div',{className:'atelier atelier-dock','data-atelier-footer':'metrics-only','data-model-family':modelFamily(model)},
             h('button',{type:'button',className:'atelier-cell model','data-metric-tip':`${t('model')}: ${model}`,'aria-label':`${t('model')}: ${model}, ${provider}`,'aria-haspopup':'dialog','aria-expanded':opened?.kind==='model','aria-controls':opened?.kind==='model'?popoverId:undefined,onClick:openDetails('model')},h(ModelGlyph,{model,running}),h('span',{className:'atelier-value'},model),h('span',{className:'atelier-provider'},provider)),
-            h(Metric,{kind:'clock',...clickable('clock'),label:t('elapsed'),value:`${t('elapsed')} ${seconds(elapsed)} · ${t('totalElapsed')} ${seconds(timing.totalMs)}`,full:`${t('elapsed')}: ${seconds(elapsed)}\n${t('totalElapsed')}: ${seconds(timing.totalMs)}`}),
+            h(Metric,{kind:'clock',...clickable('clock'),label:t('elapsed'),value:`${t('elapsed')} ${seconds(elapsed)} · ${t('totalElapsed')} ${seconds(totalElapsed)}`,full:`${t('elapsed')}: ${seconds(elapsed)}\n${t('totalElapsed')}: ${seconds(totalElapsed)}`}),
             h(Metric,{kind:'thought',...clickable('thought'),label:t('reasoning'),value:reasoning===null?'—':seconds(reasoning),full:reasoning===null?t('noReasoning'):`${t('reasoning')}: ${seconds(reasoning)}`}),
-            h(Metric,{kind:'input',...clickable('input'),label:t('input'),value:number(usage.inputTokens),full:`${t('input')}: ${full(usage.inputTokens)} tokens`}),
-            h(Metric,{kind:'output',...clickable('output'),label:t('output'),value:number(usage.outputTokens),full:`${t('output')}: ${full(usage.outputTokens)} tokens`}),
+            h(Metric,{kind:'input',...clickable('input'),label:t('input'),value:number(usage.inputTokens),full:`${t('input')}: ${full(usage.inputTokens)}`}),
+            h(Metric,{kind:'output',...clickable('output'),label:t('output'),value:number(usage.outputTokens),full:`${t('output')}: ${full(usage.outputTokens)}`}),
             h(Metric,{kind:'speed',...clickable('speed'),label:t('speed'),value:speed?.label??'—',full:`${t('speed')}: ${speed?.label??'—'}\n${t(speed?.estimated?'detailLiveSpeed':'detailSpeed')}`}),
-            h(Metric,{kind:'cache',...clickable('cache'),label:t('cache'),value:number(usage.cacheReadTokens),full:`${t('cache')}: ${full(usage.cacheReadTokens)} tokens`}),
+            h(Metric,{kind:'cache',...clickable('cache'),label:t('cache'),value:number(usage.cacheReadTokens),full:`${t('cache')}: ${full(usage.cacheReadTokens)}`}),
             h(Metric,{kind:'cost',...clickable('cost'),label:t('cost'),value:`API ${costs}`,full:`${t('cost')}: ${costs}\n${value?.cost?.basis??''}\n${(value?.cost?.sources??[]).join('\n')}${value?.cost?.unknown?`\n${value.cost.unknown} requests have no verified price`:''}`}),
             error&&h('span',{className:'atelier-error',role:'status',title:error},'!'),
             detail&&h(MetricPopover,{key:detail.kind,detail,anchor:opened.anchor,id:popoverId,onClose:closeDetails,t}),
@@ -790,7 +934,7 @@ window.__ModuleLoader__.load({
             };
             const schedule=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(update);};const resize=new ResizeObserver(schedule);resize.observe(card);resize.observe(dock);const mutation=new MutationObserver(schedule);mutation.observe(node,{childList:true,characterData:true,subtree:true});document.fonts?.ready.then(schedule);schedule();return()=>{disposed=true;resize.disconnect();mutation.disconnect();cancelAnimationFrame(frame);};
           },[]);
-          return h('div',{ref,className:'atelier-footer-container',...Object.fromEntries(['model','input','cache','output','cost','thought'].map(kind=>['data-hide-'+kind,hidden.includes(kind)?'true':undefined]))},h('style',null,css),h(Status,props));
+          return h('div',{ref,className:'atelier-footer-container',...Object.fromEntries(['model','input','cache','output','cost','thought'].map(kind=>['data-hide-'+kind,hidden.includes(kind)?'true':undefined]))},h('style',null,css),h(Status,{...props,key:props.sessionId}));
         }
         function View(props){return h(React.Fragment,null,h('style',null,css+'\n[data-conversation-content]:has([data-atelier-view="workbench"]) > [data-width-handle]{display:none!important;pointer-events:none!important}'),h('div',{'data-atelier-view':'workbench',style:{display:'contents'}},h(Page,props)));}
         ctx.slots.inject('sidebar.session.row.leading',()=>ctx.slots.register({name:'sidebar.session.row.leading',id:'atelier-recent-dot',order:20},RecentSessionDot));

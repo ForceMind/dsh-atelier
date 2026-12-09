@@ -1,4 +1,4 @@
-import test from'node:test';import assert from'node:assert/strict';import{generateReplyDraft,acceptReplyDraft,replyDraftTab,scheduleReplyDraft,observeReplyDraftEditor,installReplyDraft,loadReplyOptions,replySuggestionStyles,restoreReplyCandidate}from'./reply-draft-ui.mjs';
+import test from'node:test';import assert from'node:assert/strict';import{generateReplyDraft,acceptReplyDraft,replyDraftTab,scheduleReplyDraft,observeReplyDraftEditor,installReplyDraft,loadReplyOptions,replySuggestionStyles,restoreReplyCandidate,dismissReplyDraft,applyReplyDraftOutcome,requestReplyStyle}from'./reply-draft-ui.mjs';
 function fixture(){const inserts=[],calls=[];const state={sessionId:'s1',sourceMessageId:'a1',epoch:1,touch:0,editable:true,composing:false,editor:{},input:{draft:'',attachmentIds:[],draftRev:2,phase:'plain',occurrences:[]},session:{openState:'open',running:false,removed:false,pendingSubmissions:[]},actions:{captureInsertion:()=>({start:0,end:0,draftRev:2}),insertText:(...args)=>{inserts.push(args);return true;}}};let resolve;const call=(...args)=>{calls.push(args);return new Promise(r=>{resolve=r;});};return{state,inserts,calls,start:()=>generateReplyDraft({read:()=>({...state}),call}),finish:()=>resolve({text:'先列出步骤。',sourceMessageId:'a1',reasoningEffort:'low'})};}
 test('candidate inserts nothing until explicit acceptance',async()=>{const f=fixture(),promise=f.start();f.finish();const candidate=await promise;assert.deepEqual(f.calls,[['reply-draft',{sessionId:'s1',sourceMessageId:'a1',automatic:false}]]);assert.equal(f.inserts.length,0);assert.equal(acceptReplyDraft(candidate,f.state),true);assert.equal(f.inserts.length,1);});
 test('typing, attachment churn, IME, session or source change discard late results',async()=>{for(const mutate of[f=>{f.state.input={...f.state.input,draft:'mine',draftRev:3};},f=>{f.state.input={...f.state.input,draftRev:4};},f=>{f.state.input={...f.state.input,attachmentIds:[]};},f=>{f.state.composing=true;},f=>{f.state.touch++;},f=>{f.state.sourceMessageId='a2';},f=>{f.state.sessionId='s2';},f=>{f.state.epoch++;}]){const f=fixture(),p=f.start();mutate(f);f.finish();assert.equal(await p,null);assert.equal(f.inserts.length,0);}});
@@ -15,7 +15,46 @@ test('settings retry is bounded and cancelled on unmount',async()=>{const queue=
 test('candidate presence alone hides native placeholder and reserves Tab space',()=>{const css=replySuggestionStyles();assert.ok(css.includes('[data-composer-card]:has([data-atelier-reply-candidate]) [data-composer-placeholder]{visibility:hidden}'));assert.ok(!css.includes('.atelier-reply-candidate-actions'));assert.ok(css.includes('box-sizing:border-box;pointer-events:none;')); assert.ok(css.includes('overflow:auto'));assert.ok(!css.includes('max-height:72px'));assert.ok(!css.includes('padding-right:46px'));assert.ok(!css.includes('display:none!important'));});
 
 test('mouse and keyboard acceptance never invoke submit and retain CAS refusal',async()=>{for(const accepted of[true,false]){const f=fixture(),p=f.start();f.finish();const candidate=await p;let submitted=0;f.state.actions.submit=()=>submitted++;f.state.actions.insertText=(...args)=>{f.inserts.push(args);return accepted;};assert.equal(acceptReplyDraft(candidate,f.state),accepted);assert.equal(submitted,0);}});
-test('candidate UI contains one clickable Tab and no submission path',async()=>{const {readFile}=await import('node:fs/promises');const source=await readFile(new URL('./reply-draft-ui.mjs',import.meta.url),'utf8');assert.ok(source.includes("'data-atelier-accept-suggestion'"));assert.ok(source.includes("onClick:()=>view.accept?.()"));assert.ok(source.includes('acceptCandidate();'));assert.ok(!source.includes('.submit('));assert.ok(!source.includes('sendReplyDraft'));assert.ok(!source.includes('atelier-send-suggestion'));});
+test('candidate UI contains one clickable Tab and no submission path',async()=>{const {readFile}=await import('node:fs/promises');const source=await readFile(new URL('./reply-draft-ui.mjs',import.meta.url),'utf8');assert.ok(source.includes("'data-atelier-accept-suggestion'"));assert.ok(source.includes("onClick:()=>accept?.()"));assert.ok(source.includes('acceptCandidate(chosen)'));assert.ok(!source.includes('.submit('));assert.ok(!source.includes('sendReplyDraft'));assert.ok(!source.includes('atelier-send-suggestion'));});
+
+test('none is a normal empty result: automatic is quiet, manual has one notice, stale is silent',async()=>{
+ const state=fixture().state;const none={kind:'none',sourceMessageId:'a1',reasoningEffort:'low',sent:false};let notices=0;
+ const show=()=>assert.fail('An abstention must never become an offer');
+ for(const automatic of [true,false]){const result=await generateReplyDraft({automatic,read:()=>({...state}),call:async()=>none});applyReplyDraftOutcome(result,automatic,show,()=>notices++);assert.equal(notices,automatic?0:1);}
+ const stale=await generateReplyDraft({read:()=>({...state}),call:async()=>{state.sourceMessageId='a2';return none;}});
+ applyReplyDraftOutcome(stale,false,show,()=>notices++);assert.equal(notices,1);
+ for(const bad of [{...none,sent:true},{...none,text:'unexpected'}])await assert.rejects(generateReplyDraft({read:()=>({...state,sourceMessageId:'a1'}),call:async()=>bad}));
+});
+
+test('feedback contains only offer identifiers, only after explicit insertion or dismissal, at most once',async()=>{
+ for(const action of ['accept','dismiss','refused','stale','legacy']){
+  const {state,inserts}=fixture(),events=[];
+  const result={kind:'candidate',text:'continue',intent:'advance',sourceMessageId:'a1',offerId:'o1',reasoningEffort:'low',sent:false};if(action==='legacy')delete result.offerId;
+  const chosen=await generateReplyDraft({read:()=>({...state}),call:async()=>result});
+  const report=(...args)=>events.push(args);
+  // Hiding while typing, then clearing/restoring, does not report anything.
+  state.input={...state.input,draft:'mine'};assert.equal(restoreReplyCandidate(chosen,state),null);state.input={...state.input,draft:''};
+  const restored=restoreReplyCandidate(chosen,{...state});assert.ok(restored);assert.deepEqual(events,[]);
+  if(action==='refused')state.actions.insertText=()=>false;
+  if(action==='stale')state.epoch++;
+  if(action==='dismiss')assert.equal(dismissReplyDraft(restored,state,report),true);
+  else assert.equal(acceptReplyDraft(restored,state,report),['accept','legacy'].includes(action));
+  assert.equal(acceptReplyDraft(chosen,state,report),false);assert.equal(dismissReplyDraft(restored,state,report),false);
+  assert.equal(restoreReplyCandidate(chosen,state),null);
+  assert.equal(inserts.length,['accept','legacy'].includes(action)?1:0);
+  assert.deepEqual(events,['accept','dismiss'].includes(action)?[['reply-feedback',{sessionId:'s1',sourceMessageId:'a1',offerId:'o1',event:action==='accept'?'inserted':'dismissed'}]]:[]);
+ }
+});
+
+test('cross-session style operations are independent of draft options and return compact preferences only',async()=>{
+ let enabled=false,styles=[],calls=[];
+ const call=async(action,payload)=>{assert.equal(action,'reply-style');assert.deepEqual(Object.keys(payload),['op']);calls.push(payload.op);if(payload.op==='enable')enabled=true;if(payload.op==='disable')enabled=false;if(['disable','clear'].includes(payload.op))styles=[];return{enabled,styles};};
+ assert.deepEqual(await requestReplyStyle(call,'read'),{enabled:false,styles:[]});assert.equal((await requestReplyStyle(call,'enable')).enabled,true);
+ styles=[{intent:'accept',brevity:'short',opener:'通过',unrelated:'do not display'}];assert.deepEqual((await requestReplyStyle(call,'read')).styles,[{intent:'accept',brevity:'short',opener:'通过'}]);
+ assert.deepEqual(await requestReplyStyle(call,'clear'),{enabled:true,styles:[]});assert.deepEqual(await requestReplyStyle(call,'disable'),{enabled:false,styles:[]});
+ await assert.rejects(requestReplyStyle(call,'write'));await assert.rejects(requestReplyStyle(async()=>({enabled:true,styles:[{intent:'invalid'}]}),'read'));
+ assert.deepEqual(calls,['read','enable','read','clear','disable']);
+});
 
 test('only corner Tab intercepts pointer events, not candidate text',async()=>{const {readFile}=await import('node:fs/promises');const source=await readFile(new URL('./reply-draft-ui.mjs',import.meta.url),'utf8');const candidate=source.slice(source.indexOf(' function Candidate('),source.indexOf(' function ReplyDraft('));assert.ok(candidate.includes("h('button'"));assert.ok(!candidate.includes('candidate-actions'));assert.match(replySuggestionStyles(),/\.atelier-reply-candidate\{[^}]*pointer-events:none/);assert.ok(replySuggestionStyles().includes('.atelier-reply-candidate>.atelier-accept-suggestion{position:absolute;right:8px;bottom:0}'));assert.ok(!source.includes("suggestionText&&h('button'"));});
 test('typed then cleared input restores the same candidate with a fresh insertion revision and no RPC',async()=>{const f=fixture(),p=f.start();f.finish();const cached=await p;f.state.input={...f.state.input,draft:'mine',draftRev:3};f.state.touch++;assert.equal(restoreReplyCandidate(cached,f.state),null);f.state.input={...f.state.input,draft:'',draftRev:4};f.state.actions.captureInsertion=()=>({start:0,end:0,draftRev:4});const restored=restoreReplyCandidate(cached,{...f.state});assert.equal(restored.result,cached.result);assert.equal(restored.span.draftRev,4);assert.equal(acceptReplyDraft(restored,f.state),true);assert.equal(f.calls.length,1);});
