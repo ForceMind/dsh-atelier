@@ -1,8 +1,7 @@
-// Version-scoped visual adapter for dsh-better-reasoning-effort 0.5.x.
-// The existing range control owns supported levels, keyboard input and persistence.
+// Keep the legacy skin and reuse its artwork without requiring BRE at runtime.
 export function installReasoningAppearance(ctx,React){
   const h=React.createElement;
-  function Appearance(){return h('style',{'data-atelier-reasoning-style':'deep-space-v2'},`
+  function Appearance(){const skin=`
 body .bre-model-menu-host{width:min(320px,calc(100vw - 116px));padding:0!important;overflow:visible!important;background:transparent!important;border:0!important;box-shadow:none!important}
 body .bre-slider-body{overflow:visible!important;margin:0!important;background:transparent!important}body .bre-slider-advanced{padding:0!important;overflow:visible!important;background:transparent!important}
 body .bre-effort{height:44px;overflow:visible!important}
@@ -33,6 +32,99 @@ body .bre-model-row-effort{font-size:11px;color:var(--dsw-alias-label-primary)}
 @keyframes atelier-engine{0%,100%{opacity:.7;transform:scaleX(.85)}50%{opacity:1;transform:scaleX(1)}}
 @media(prefers-reduced-motion:reduce){body .bre-effort-slider .bre-effort-track::before,body .bre-effort-slider .bre-effort-knob::before,body .bre-effort-slider .bre-effort-knob::after{animation:none!important}body .bre-effort-slider .bre-effort-knob{transition:none!important}}
 @media(forced-colors:active){body .bre-effort-slider .bre-effort-track{background:Canvas!important;outline:1px solid CanvasText}body .bre-effort-slider .bre-effort-knob::after{background:CanvasText}body .bre-effort-slider .bre-effort-knob::before{display:none}}
-`);}
+`;
+    return h('style',{'data-atelier-reasoning-style':'deep-space-v2'},skin+skin.replaceAll('body .bre-', '.atelier-flight .af-').replaceAll('.bre-', '.af-').replaceAll('--bre-progress','--af-progress').replaceAll('atelier-engine','atelier-native-engine').replaceAll('atelier-star-drift','atelier-native-drift').replaceAll('atelier-ship-hover','atelier-native-hover'));
+  }
   return ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'atelier-reasoning-appearance',order:92},Appearance));
+}
+
+export function effortView(snapshot){
+  const {current,status,routable,pending,groups}=snapshot??{};
+  if(status==='error')return {state:'error'};
+  if(status!=='ready'||pending)return {state:'busy'};
+  if(routable!==true||!current)return {state:'missing'};
+  const {provider,model,reasoningEffort}=current;
+  const group=groups?.find(g=>g.id===provider);
+  const row=group?.models?.find(m=>m.id===model);
+  if(!row)return {state:'missing'};
+  const deepseek=['deepseek-account','deepseek-official'].includes(provider);
+  const meta=row.reasoning;
+  const levels=(Array.isArray(meta?.efforts)?meta.efforts:[]).filter(x=>typeof x?.id==='string'&&x.id.trim()&&(!deepseek||x.id!=='off'||meta.defaultEffort==='off'));
+  if(!levels.length||new Set(levels.map(x=>x.id)).size!==levels.length)return {state:'empty',provider,model,deepseek};
+  const currentId=reasoningEffort??meta.defaultEffort;
+  return {state:'ready',provider,model,levels,currentId,explicit:reasoningEffort!=null,defaultId:meta.defaultEffort,
+    key:JSON.stringify([provider,model,reasoningEffort,meta.defaultEffort,levels.map(x=>x.id)])};
+}
+
+export async function commitEffort(directory,expected,id,locked){
+  const live=effortView(directory.store.getSnapshot());
+  if(locked||live.state!=='ready'||expected!==live.key||id===live.currentId||!live.levels.some(x=>x.id===id))return false;
+  const result=await directory.select({provider:live.provider,model:live.model,reasoningEffort:id});
+  if(!result?.ok)throw Error(result?.error?.message||'');
+  return true;
+}
+
+export function installNativeEffort(ctx,React){
+  const h=React.createElement,key='atelier-native-effort';
+  const useLanguage=()=>React.useSyncExternalStore(cb=>ctx.locale.subscribe(cb),()=>ctx.locale.getSnapshot().active).startsWith('zh');
+  const title=zh=>zh?'飞船 · 思考强度':'Reasoning · Flight';
+  const css=`.atelier-effort-row,.atelier-flight button{background:transparent;color:var(--dsw-alias-label-primary);border:0;border-radius:6px;width:100%;font:inherit;cursor:pointer;padding:7px 10px}
+  .atelier-effort-row{display:flex;justify-content:space-between;align-items:center}.atelier-effort-row:hover,.atelier-flight button:hover{background:var(--dsw-alias-bg-layer-2)}
+  .atelier-flight{display:grid;gap:8px;padding:10px;color:var(--dsw-alias-label-primary);font-size:13px;overflow-wrap:anywhere;min-width:0}.atelier-flight small{color:var(--dsw-alias-label-secondary);line-height:1.45}
+  .atelier-flight .af-effort-slider{position:relative;margin:12px 26px;isolation:isolate}.atelier-flight .af-effort-track{position:absolute;overflow:hidden}.atelier-flight .af-effort-knob{position:absolute;top:50%;pointer-events:none;scale:.65;transform-origin:0 0}.atelier-flight .af-effort-input{position:absolute;opacity:0;margin:0;z-index:2}
+  .atelier-flight button{background:var(--dsw-alias-bg-layer-2)}.atelier-flight button:disabled{opacity:.55;cursor:default}.atelier-flight [role=status]{line-height:1.4}`;
+  function Entry(p){
+    const label=title(useLanguage());
+    return h(React.Fragment,null,h('style',null,css),h('button',{type:'button',className:'atelier-effort-row',role:'menuitem','data-model-menu-pane':key,disabled:p.locked,onClick:()=>p.openPane({key,title:label})},label,h('span',{'aria-hidden':true},'›')));
+  }
+  function Pane(p){
+    const zh=useLanguage();let directory,child;
+    try{directory=ctx.modelDirectories.directoryFor(p.sessionId);child=ctx.sessions.subagentAddress(p.sessionId);}catch{directory=null;}
+    if(!directory||child&&child.mode!=='continuable')return h('div',{role:'status'},zh?'当前会话暂不可切换模型':'Model selection unavailable for this session');
+    return h(Flight,{...p,key:p.sessionId,directory,child:!!child,zh});
+  }
+  function Flight(p){
+    const {directory:d,zh}=p,t=(cn,en)=>zh?cn:en;
+    const subscribe=React.useCallback(fn=>d.store.subscribe(fn),[d]);
+    const state=React.useSyncExternalStore(subscribe,()=>d.store.getSnapshot());
+    const v=effortView(state),[draft,setDraft]=React.useState(null),[failed,setFailed]=React.useState(false);
+    const mounted=React.useRef(false),writing=React.useRef(false);
+    React.useLayoutEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[d]);
+    React.useEffect(()=>{if(d.store.getSnapshot().status==='idle')d.load().catch(()=>{if(mounted.current)setFailed(true);});},[d]);
+    React.useLayoutEffect(()=>{setDraft(null);},[v.key,d]);
+    const box=(...children)=>h('div',{className:'atelier-flight'},h('style',null,css),...children);
+    if(v.state==='error'||failed)return box(h('span',{role:'status'},t('模型目录读取或选择失败','Directory or selection failed')),h('button',{autoFocus:true,type:'button',disabled:p.locked,onClick:async()=>{try{await d.load();if(mounted.current)setFailed(false);}catch{if(mounted.current)p.reportFailure(t('无法读取目录','Could not load models'));}}},t('重试','Retry')));
+    if(v.state!=='ready')return box(h('span',{role:'status'},v.state==='busy'?t('正在同步…','Syncing…'):v.state==='missing'?t('请先选择可用模型','Select an available model first'):t('该模型没有可选思考档位','No selectable reasoning levels')),v.state==='empty'&&h('small',null,`${v.provider} / ${v.model} · `,v.deepseek?t('由适配器提供可用档位。','Levels come from the adapter.'):t('第三方渠道：设置 → 模型 → 编辑提供商 → 展开此模型 → 推理等级。只声明上游支持的档位。','Third party: Settings → Models → Edit provider → expand this model → Reasoning levels. Declare only supported levels.')));
+    const label=id=>v.levels.find(x=>x.id===id)?.name||id||t('提供商默认','Provider default');
+    const selected=draft?.key===v.key?draft.id:v.currentId;
+    const idx=v.levels.findIndex(x=>x.id===selected),last=v.levels.length-1;
+    const unknown=!v.levels.some(x=>x.id===v.currentId);
+    const disabled=p.locked||idx<0||selected===v.currentId;
+    const count=last+Number(unknown),position=count?(idx+Number(unknown))/count:0.5;
+    async function apply(){
+      if(disabled||writing.current||!mounted.current)return;
+      writing.current=true;
+      try{
+        if(ctx.modelDirectories.directoryFor(p.sessionId)!==d)return;
+        const ok=await commitEffort(d,v.key,selected,p.locked);
+        if(mounted.current&&ok)p.dismiss();
+      }catch(e){if(mounted.current)p.reportFailure(e.message||t('思考强度更新失败','Reasoning selection failed'));}
+      finally{writing.current=false;}
+    }
+    const changed=idx>=0&&selected!==v.currentId;
+    return box(h('strong',null,title(zh)),h('small',null,`${v.provider} / ${v.model}`),
+      h('div',null,t('当前：','Current: '),label(v.currentId),!v.explicit&&v.defaultId?t('（目录默认）',' (catalog default)'):null),
+      h('div',{className:'af-effort-slider','data-top':idx===last?'':undefined,style:{'--af-progress':`${position*100}%`}},
+        h('div',{className:'af-effort-track'}),
+        h('input',{type:'range',className:'af-effort-input',autoFocus:true,disabled:p.locked,min:unknown?-1:0,max:last,step:1,value:idx,'aria-label':title(zh),'aria-valuetext':label(selected),
+          onChange:e=>setDraft({key:v.key,id:v.levels[Number(e.currentTarget.value)]?.id??v.currentId}),
+          onKeyDown:e=>{if(e.nativeEvent.isComposing)return;if(e.key.startsWith('Arrow'))e.stopPropagation();if(e.key==='Enter'){e.preventDefault();e.stopPropagation();if(!e.repeat)void apply();}}}),
+        h('div',{className:'af-effort-knob','aria-hidden':true})),
+      h('div',{role:'status'},changed?t('预览：','Preview: ')+label(selected):t('方向键调整，回车应用','Arrows to adjust · Enter to apply')),
+      h('small',null,v.levels.map(x=>x.name||x.id).join(' · ')),
+      h('small',null,p.child?t('仅更改此子会话的后续请求。','Future requests in this child session only.'):t('下次请求生效。DSH 也会尝试保存为新会话默认值。','Applies next request. DSH also tries to save this as the default for new sessions.')),
+      h('button',{type:'button',disabled,onClick:apply},t('应用','Apply')));
+  }
+  ctx.slots.inject('conversation.input.model.options',()=>ctx.slots.register({name:'conversation.input.model.options',id:key,order:25},Entry));
+  ctx.slots.inject('conversation.input.model.pane',()=>ctx.slots.register({name:'conversation.input.model.pane',key},Pane));
 }

@@ -5,8 +5,8 @@ import {DEFAULT_SETTINGS} from './core.mjs';
 const read=path=>readFile(new URL(path,import.meta.url),'utf8');
 test('public package identity matches every runtime entry',async()=>{
   const pkg=JSON.parse(await read('./package.json'));
-  assert.equal(pkg.name,'dsh-atelier-plugin');assert.equal(pkg.version,'1.7.1');assert.equal(pkg.private,undefined);assert.equal(pkg.license,'MIT');
-  assert.ok(pkg.engines.dsh.includes('0.2.1-rc.5'));
+  assert.equal(pkg.name,'dsh-atelier-plugin');assert.equal(pkg.version,'1.8.0-dev.1');assert.equal(pkg.private,undefined);assert.equal(pkg.license,'MIT');
+  assert.ok(pkg.engines.dsh.includes('0.3.0-rc.2'));
   assert.match(pkg.repository.url,/github\.com\/ForceMind\/dsh-atelier\.git$/);
   assert.match(await read('./cordis.patch.yml'),/name: 'dsh-atelier-plugin'/);
   assert.match(await read('./client-source.js'),/id: 'dsh-atelier-plugin'/);
@@ -17,7 +17,7 @@ test('browser bundle is byte-identical to the committed source build',async()=>{
   const source=await read('./client-source.js'),activity=await read('./activity.mjs'),formatting=await read('./ui-format.mjs');
   const details=(await read('./metric-details.mjs')).replace("import {compactDuration,compactMoney,sessionTiming} from './ui-format.mjs';\n",'');
   const recency=await read('./session-recency.mjs');
-  const imports="import { installChatActivity } from './activity.mjs';\nimport { compactNumber, compactDuration, compactMoney, modelFamily, liveOutputThroughput, sessionTiming, conversationRequest } from './ui-format.mjs';\nimport { metricCopy, metricDetail, popoverPosition, reportedMetricUsage } from './metric-details.mjs';\nimport { recentSessionStyles, sessionRecency, observeRecentStops } from './session-recency.mjs';\nimport { installModelSettings } from './model-settings-ui.mjs';\nimport { parsePriceDraft, patchPriceRule, appendPriceRules } from './price-editor.mjs';\nimport { installReasoningAppearance } from './reasoning-appearance.mjs';\nimport { installIntegrationHub } from './integration-hub.mjs';\nimport { installReplyDraft } from './reply-draft-ui.mjs';\n";
+  const imports="import { installChatActivity } from './activity.mjs';\nimport { compactNumber, compactDuration, compactMoney, modelFamily, liveOutputThroughput, sessionTiming, conversationRequest } from './ui-format.mjs';\nimport { metricCopy, metricDetail, popoverPosition, reportedMetricUsage } from './metric-details.mjs';\nimport { recentSessionStyles, sessionRecency, observeRecentStops } from './session-recency.mjs';\nimport { installModelSettings } from './model-settings-ui.mjs';\nimport { parsePriceDraft, patchPriceRule, appendPriceRules } from './price-editor.mjs';\nimport { installReasoningAppearance, installNativeEffort } from './reasoning-appearance.mjs';\nimport { installIntegrationHub } from './integration-hub.mjs';\nimport { installReplyDraft } from './reply-draft-ui.mjs';\n";
   const extraModules=(await Promise.all(['model-settings-ui.mjs','price-editor.mjs','reasoning-appearance.mjs','integration-hub.mjs','reply-draft-ui.mjs'].map(name=>read('./'+name)))).join('\n');
   const marker='  factory(require) {\n';
   const bundled=activity.replace('export function installChatActivity','function installChatActivity')+'\n'+formatting.replaceAll('export function ','function ')+'\n'+details.replaceAll('export function ','function ').replaceAll('export const ','const ')+'\n'+recency.replaceAll('export function ','function ')+'\n'+extraModules.replaceAll('export async function ','async function ').replaceAll('export function ','function ');

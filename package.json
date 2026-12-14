@@ -1,6 +1,6 @@
 {
   "name": "dsh-atelier-plugin",
-  "version": "1.7.1",
+  "version": "1.8.0-dev.1",
   "description": "DeepSeek Harness workbench with model metrics, API cost estimates, context-aware reply suggestions, prompt presets and opt-in request auditing.",
   "type": "module",
   "license": "MIT",
@@ -26,7 +26,7 @@
   ],
   "engines": {
     "node": ">=22.19.0",
-    "dsh": ">=0.2.1-rc.5 <0.3.0"
+    "dsh": "0.3.0-rc.2"
   },
   "packageManager": "pnpm@11.28.5",
   "exports": {
@@ -72,8 +72,8 @@
   ],
   "scripts": {
     "build": "node build-client.mjs",
-    "check": "node --check host.js && node --check client.js && node --test core.test.mjs host.test.mjs activity.test.mjs ui-format.test.mjs metric-details.test.mjs cache-diagnostics.test.mjs session-recency.test.mjs model-manager.test.mjs price-editor.test.mjs price-book.test.mjs reasoning-appearance.test.mjs integration-hub.test.mjs reply-draft.test.mjs reply-draft-context.test.mjs reply-policy-behavior.test.mjs reply-style.test.mjs reply-feedback.test.mjs reply-draft-ui.test.mjs release.test.mjs",
-    "test": "node --test core.test.mjs host.test.mjs activity.test.mjs ui-format.test.mjs metric-details.test.mjs cache-diagnostics.test.mjs session-recency.test.mjs model-manager.test.mjs price-editor.test.mjs price-book.test.mjs reasoning-appearance.test.mjs integration-hub.test.mjs reply-draft.test.mjs reply-draft-context.test.mjs reply-policy-behavior.test.mjs reply-style.test.mjs reply-feedback.test.mjs reply-draft-ui.test.mjs release.test.mjs",
+    "check": "node --check host.js && node --check client.js && node --test core.test.mjs host.test.mjs activity.test.mjs ui-format.test.mjs metric-details.test.mjs cache-diagnostics.test.mjs session-recency.test.mjs model-manager.test.mjs price-editor.test.mjs price-book.test.mjs reasoning-appearance.test.mjs native-effort.test.mjs integration-hub.test.mjs reply-draft.test.mjs reply-draft-context.test.mjs reply-policy-behavior.test.mjs reply-style.test.mjs reply-feedback.test.mjs reply-draft-ui.test.mjs release.test.mjs",
+    "test": "node --test core.test.mjs host.test.mjs activity.test.mjs ui-format.test.mjs metric-details.test.mjs cache-diagnostics.test.mjs session-recency.test.mjs model-manager.test.mjs price-editor.test.mjs price-book.test.mjs reasoning-appearance.test.mjs native-effort.test.mjs integration-hub.test.mjs reply-draft.test.mjs reply-draft-context.test.mjs reply-policy-behavior.test.mjs reply-style.test.mjs reply-feedback.test.mjs reply-draft-ui.test.mjs release.test.mjs",
     "prepack": "node build-client.mjs"
   },
   "dependencies": {
@@ -94,15 +94,11 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-chat",
         "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-model-selection",
         "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-connection"
       ]
-    },
-    "compatibility": {
-      "dshReleases": {
-        "0.2.1-rc.5": "compatible"
-      }
     }
   }
 }
