@@ -18,6 +18,10 @@
 - **Integration navigation:** links and dependency explanations only, not a completed Suite or replacement for the upstream plugins.
 - **One Host operation path:** the UI, `/atelier` and the `atelier` agent tool use the same settings and log operations.
 
+## 1.8.0 development branch (DSH 0.3.0-rc.2 only, unreleased)
+
+The model menu offers a native reasoning slider for levels advertised by the selected route. In supported pi-ai provider cards, preview explicit API mappings for selected models with missing levels before applying them. This does not probe upstream capabilities or copy settings between providers. In ordinary sessions DSH also tries to save a selected effort as the default for future sessions.
+
 ## 1.7.1 candidate (unreleased)
 
 - The timing panel uses the latest normally completed conversation request, with a separate row for a request in progress or waiting for its first chunk. Missing fields are not counted as zero.

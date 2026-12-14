@@ -11,7 +11,7 @@ export function installIntegrationHub(ctx,React){
     function open(id){try{ctx.layout.selectPanel(id);close();}catch(err){setError(err.message??String(err));}}
     const rows=[
       ['Atelier',text('指标、价格、提示词和请求审计；模型容量管理。','Metrics, pricing, prompts, request auditing and model capacities.'),text('本地版与公开版二选一启用；迁移验收后再卸载旧版。','Enable either the local or public edition, never both. Validate migration before removal.')],
-      ['Better Reasoning Effort',text('支持档位、模型默认、切模记忆、保存回滚和输入模态；Atelier 仅提供飞船外观。','Supported levels, model defaults, selection memory, save rollback and modalities; Atelier supplies the ship appearance only.'),text('仍需保留。模型默认在 设置 → 模型 的原卡片编辑；会话菜单使用现有滑块。','Still required. Edit model defaults in Settings → Models; use the existing composer slider.')],
+      ['Better Reasoning Effort',text('飞船滑块直接使用 DSH 的模型目录，无需 BRE。自动适配、切模记忆等能力未完整替代。','The flight slider uses DSH’s directory without BRE. Automatic adaptation and per-model memory are not fully replaced.'),text('缺少档位时到「设置 → 模型」查看对应渠道，只配置上游支持的档位。','For missing levels, check the provider in Settings → Models. Declare only levels supported upstream.')],
       ['BrowserSkill',text('浏览器连接、Agent Window、浏览器工具与人工协助。','Browser connection, Agent Windows, automation tools and human assistance.'),text('仍需保留；没有迁入 Atelier，不复制连接与权限存储。','Still required; no browser backend or permission storage has moved into Atelier.')],
       ['dsh-context',text('上下文洞察、请求组成与趋势、上下文浏览、Fleet 和文件活动。','Context Insights, request composition and trends, Context Browser, Fleet and file activity.'),text('仍需保留；Atelier 用量统计不能替代完整上下文分析。','Still required; Atelier usage metrics do not replace full context analysis.')],
     ];

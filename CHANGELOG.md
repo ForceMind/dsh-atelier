@@ -4,6 +4,9 @@ All notable public-release changes are documented here. Versions follow Semantic
 
 ## [Unreleased] — standalone workbench
 
+- Development build for DSH 0.3.0-rc.2: preview reasoning levels in the native model menu. Applying in a regular session also asks DSH to save the new-session default.
+- Bulk reasoning declarations for eligible pi-ai models use a separate preview and revision-checked save. No automatic model probes, existing capability replacement or automatic session selection.
+
 - Request timing uses the latest normally completed conversation request, with a separate waiting-for-first-chunk / in-progress row for the current request. Metric details distinguish loading, no records, missing API fields, and read errors without treating missing usage as zero.
 - Automatic reply suggestions can abstain. They use the agreed review checkpoint and source evidence to suggest scoped acceptance, plan confirmation, an agreed next step, or a missing deliverable instead of echoing the last reply. Tab inserts but never sends.
 - Writing style adapts by scene. Optional cross-session preferences are off by default, viewable and clearable, and store only bounded aggregate style counts. Draft evidence is not copied into the Atelier request archive.

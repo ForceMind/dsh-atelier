@@ -117,6 +117,35 @@ test('enabled/disabled lifecycle and one operation for tool/service',async t=>{
   assert.deepEqual(await tool.execute({action:'settings'},{agent:h.agents.get('alpha')}),await h.operate({action:'settings'}));
   await save(h,{extraPrompt:'literal {{value}}'});assert.equal(h.global.settings.extraPrompt,'literal {{value}}');
 });
+test('effort preview and apply share the same guarded operation in the tool and UI',async t=>{
+  const h=await setup(t),tool=h.tools.get('atelier');
+  const invoke=input=>tool.execute(input,{agent:h.agents.get('alpha')});
+  const rpc=async payload=>{
+    const response=await h.routes[0].fetch({json:async()=>({type:'client-request',method:'atelier',rpcId:'fixture',payload})});
+    const {result}=await response.json();assert.equal(result.ok,true,result.error?.message);return result.value;
+  };
+  assert.equal(tool.isConcurrencySafe({action:'effort-apply'}),false);
+  const schema=tool.parameters.properties;
+  for(const action of ['effort-preview','effort-apply'])assert.ok(schema.action.enum.includes(action));
+  assert.equal(schema.efforts.additionalProperties,false);assert.equal(schema.efforts.properties.off,undefined);
+  const provider='fixture',modelIds=['one','two'],efforts={low:'low',high:'high'};
+  const entry={provider,settingsNs:'llm-pi-ai',settingsPath:['providers',provider]};
+  const route={api:'openai-completions',models:[...modelIds,'other'].map(id=>({id,contextWindow:12000,maxTokens:2000}))};
+  let revision=8,writes=0;
+  h.ctx.llm={listConfigurableProviders:()=>[entry],listModels:async()=>route.models.map(({id})=>({id,name:id})),
+    resolveModelInfo:async(p,id)=>{assert.equal(p,provider);const row=route.models.find(m=>m.id===id);return {context:{contextWindow:row.contextWindow},defaultMaxTokens:row.maxTokens,...row.reasoningEfforts&&{reasoning:{efforts:Object.keys(row.reasoningEfforts).map(id=>({id,name:id}))}}};}};
+  h.ctx.settings={describe:()=>[{ns:'llm-pi-ai',revision,secrets:[],value:{providers:{fixture:structuredClone(route)}},user:{providers:{fixture:structuredClone(route)}}}],
+    mutate:async(ns,ops,expected)=>{assert.equal(ns,entry.settingsNs);assert.equal(expected,revision);writes++;revision++;
+      for(const op of ops){assert.deepEqual(op.path.slice(0,3),['providers',provider,'models']);assert.equal(op.path[4],'reasoningEfforts');route.models[Number(op.path[3])].reasoningEfforts=structuredClone(op.value);}}};
+  const input={action:'effort-preview',provider,modelIds,efforts};
+  const plan=await invoke(input),second=await rpc(input);assert.deepEqual(plan.rows,second.rows);assert.equal(writes,0);
+  const result=await rpc({action:'effort-apply',provider,previewId:plan.previewId});
+  assert.equal(result.verified,true);assert.equal(writes,1);
+  await assert.rejects(invoke({action:'effort-apply',provider,previewId:second.previewId}));
+  const next=await rpc({...input,modelIds:['other']});
+  assert.equal((await invoke({action:'effort-apply',provider,previewId:next.previewId})).verified,true);
+  assert.equal(writes,2);assert.ok(route.models.every(m=>m.contextWindow===12000&&m.maxTokens===2000));
+});
 test('concurrent revision CAS accepts exactly one save',async t=>{
   const h=await setup(t),initial=await h.operate({action:'settings'});
   const outcomes=await Promise.allSettled(['first','second'].map(extraPrompt=>h.operate({action:'save',revision:initial.revision,settings:{...initial.settings,extraPrompt}})));
