@@ -20,6 +20,8 @@
 
 ## 1.8.0 development branch (DSH 0.3.0-rc.2 only, unreleased)
 
+The flight panel remembers confirmed choices per provider and model in browser-local storage. Restore to preview first; only Apply or Enter changes the selection. Returning to a model, reconnecting and forgetting a choice never select a level automatically.
+
 The model menu offers a native reasoning slider for levels advertised by the selected route. In supported pi-ai provider cards, preview explicit API mappings for selected models with missing levels before applying them. This does not probe upstream capabilities or copy settings between providers. In ordinary sessions DSH also tries to save a selected effort as the default for future sessions.
 
 ## 1.7.1 candidate (unreleased)

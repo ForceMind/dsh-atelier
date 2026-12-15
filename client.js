@@ -350,9 +350,21 @@ window.__ModuleLoader__.load({
         typeof review.previewId==='string'&&!!review.previewId&&now<review.expires;
     }
 
+    function modelRequestCurrent(source,generation,sequence,current){
+      return !!generation&&sequence===current&&generation===source.getSnapshot();
+    }
+
+    function modelPanelFocus(outcome,reviewFocused,focusElsewhere){
+      if(outcome==='expired')return reviewFocused?'preview':null;
+      if(focusElsewhere)return null;
+      return outcome==='review'?'review':outcome==='result'?'result':null;
+    }
+
     function installModelSettings(ctx,React,call){
       const h=React.createElement;
+      const source=ctx.connection.generation,subscribe=listener=>source.subscribe(listener),snapshot=()=>source.getSnapshot();
       function Manager({fixedProvider}){
+        const generation=React.useSyncExternalStore(subscribe,snapshot);
         React.useSyncExternalStore(listener=>ctx.locale.subscribe(listener),()=>ctx.locale.getSnapshot());
         const zh=ctx.locale.getSnapshot().active.startsWith('zh'),text=(cn,en)=>zh?cn:en;
         const [providers,setProviders]=React.useState([]),[provider,setProvider]=React.useState(fixedProvider??''),[models,setModels]=React.useState([]);
@@ -361,7 +373,14 @@ window.__ModuleLoader__.load({
         const [mode,setMode]=React.useState('model'),[selected,setSelected]=React.useState([]),[efforts,setEfforts]=React.useState({});
         const request=React.useRef(0),bulk=mode==='effort';
         const reviewTitle=React.useRef(null),previewButton=React.useRef(null);
-        React.useEffect(()=>{if(preview)reviewTitle.current?.focus();},[preview]);
+        const reviewBox=React.useRef(null),resultBox=React.useRef(null),focusPending=React.useRef(false);
+        const saving=React.useRef(false),[uncertain,setUncertain]=React.useState(false);
+        React.useLayoutEffect(()=>{
+          if(busy||!focusPending.current)return;
+          focusPending.current=false;
+          const target=preview?reviewTitle.current:resultBox.current,doc=target?.ownerDocument;
+          if(target&&modelPanelFocus(preview?'review':'result',false,doc.activeElement!==doc.body&&doc.activeElement!==previewButton.current))target.focus();
+        },[busy,preview,error,saved,uncertain]);
         function cancelReview(){invalidate();previewButton.current?.focus();}
         const draft=modelEffortDraft(models,selected,efforts,channelReasoning,provider);
         const expired=text('预览已失效，请重新预览。','Preview expired. Preview again.');
@@ -369,38 +388,53 @@ window.__ModuleLoader__.load({
         function invalidate(){request.current++;setPreview(null);setSaved(false);setError('');}
         function resetDraft(){setSelected([]);setEfforts({});setContext('');setOutput('');}
         async function run(action,input,accept){
+          if(!generation||generation!==snapshot())return;
           invalidate();const sequence=request.current;
+          const current=()=>modelRequestCurrent(source,generation,sequence,request.current);
+          saving.current=action.endsWith('-apply');focusPending.current=action!=='models';
           setBusy(true);
           try{
             const result=await call(action,input);
-            if(sequence!==request.current)return;
+            if(!current())return;
             if(result.provider!==undefined&&result.provider!==(input.provider??provider))throw new Error(mismatch);
             accept(result,sequence);
-          }catch(err){if(sequence===request.current)setError(err.message||String(err));}
-          finally{if(sequence===request.current)setBusy(false);}
+          }catch(err){if(current()){
+            if(saving.current){setUncertain(true);setModels([]);resetDraft();}
+            setError(err?.message||String(err));
+          }}finally{if(current()){saving.current=false;setBusy(false);}}
         }
         function load(id){
           setProvider(id);resetDraft();setModels([]);setChannelReasoning(null);
           if(!id){invalidate();setBusy(false);return;}
           return run('models',{provider:id},result=>{
             if(result.provider!==id||!Array.isArray(result.models))throw new Error(mismatch);
-            setModels(result.models);setChannelReasoning(result.channelReasoning??null);
+            setModels(result.models);setChannelReasoning(result.channelReasoning??null);setUncertain(false);
           });
         }
-        React.useEffect(()=>{
-          if(fixedProvider)load(fixedProvider);
+        React.useLayoutEffect(()=>{
+          const interrupted=saving.current;
+          saving.current=false;
+          if(interrupted)setUncertain(true);
+          if(!generation||interrupted||uncertain){
+            invalidate();setModels([]);resetDraft();setChannelReasoning(null);setBusy(!generation);
+          }else if(fixedProvider)load(fixedProvider);
           else run('models',{},result=>setProviders(result.providers));
           return ()=>{request.current++;};
-        },[fixedProvider]);
+        },[fixedProvider,generation]);
+        function expireReview(){
+          const box=reviewBox.current;
+          if(modelPanelFocus('expired',box?.contains(box.ownerDocument.activeElement)))previewButton.current?.focus();
+          invalidate();setError(expired);
+        }
         React.useEffect(()=>{
           if(!preview)return;
           const timer=setTimeout(()=>{
-            if(request.current===preview.sequence){invalidate();setError(expired);}
+            if(request.current===preview.sequence)expireReview();
           },Math.max(0,preview.expires-Date.now()));
           return ()=>clearTimeout(timer);
         },[preview,expired]);
         function prepare(){
-          if(busy||!provider||(bulk&&draft.issue))return;
+          if(busy||uncertain||!provider||(bulk&&draft.issue))return;
           const changes={};
           if(context.trim())changes.contextWindow=Number(context);
           if(output.trim())changes.maxTokens=Number(output);
@@ -413,7 +447,8 @@ window.__ModuleLoader__.load({
           });
         }
         function apply(){
-          if(busy||!modelReviewCurrent(preview,provider,mode,request.current,Date.now()))return;
+          if(busy||uncertain||!preview||preview.sequence!==request.current)return;
+          if(!modelReviewCurrent(preview,provider,mode,request.current,Date.now())){expireReview();return;}
           if(bulk&&!modelEffortPreviewMatches(preview,draft)){invalidate();setError(mismatch);return;}
           const {previewId}=preview;
           return run(bulk?'effort-apply':'model-apply',bulk?{provider,previewId}:{previewId},result=>{
@@ -461,7 +496,7 @@ window.__ModuleLoader__.load({
           capacityField(text('统一最大输出 tokens（留空不改）','Max output tokens (blank keeps existing)'),output,setOutput)),
           h('p',null,text('仅填写渠道真实支持的容量；改大数字不会提高模型能力。预览覆盖当前全部模型，并同时修改渠道默认值。新增模型如有自己的容量仍会优先使用自己的值。','Use capacities actually supported upstream. Larger numbers do not expand a model. Preview targets every current model plus provider defaults; future models with explicit limits still take precedence.')),
           button(text('预览覆盖全部模型','Preview all-model override'),prepare,!models.length||(!context.trim()&&!output.trim()),{ref:previewButton}));
-        const review=()=>h('div',{className:'atelier-model-warning'},
+        const review=()=>h('div',{className:'atelier-model-warning',ref:reviewBox},
           h('h4',{ref:reviewTitle,tabIndex:-1},`${text('待确认','Review')} · ${provider} · ${preview.rows.length} ${text('个模型','models')}`),
           preview.warnings.map((warning,i)=>h('p',{key:i},warning==='仅声明所选模型的推理档位，不改渠道默认值。请确认上游支持这些 API 映射；保存不会发送测试请求。'
             ?text(warning,'Only selected models receive levels. Provider defaults stay unchanged. Check API mappings with your provider; saving sends no test request.'):warning)),
@@ -484,8 +519,9 @@ window.__ModuleLoader__.load({
             modelTable,h('p',null,`${text('渠道思考回退（只读）','Channel reasoning fallback (read-only)')}: ${channelReasoning??'—'}`),
             h('p',null,text('当前档位与目录默认来自宿主模型服务，不代表当前会话选择。显式请求档位可覆盖渠道回退。','Levels and catalog defaults come from the host model service, not the session selection. Explicit request efforts may override the channel fallback.')),
             bulk?effortFields():capacityFields(),preview&&review()),
-          busy&&h('progress',{'aria-label':text('处理中…','Working…')}),error&&h('p',{role:'alert'},error),
-          saved&&h('p',{role:'status'},bulk?text('已保存并核验所选模型的思考档位。','Saved and verified reasoning levels for the selected models.'):text('已保存并核验当前模型容量。','Saved and verified current model capacities.')));
+          !generation?h('p',{role:'status'},text('连接中断，预览已失效。正在等待重连…','Disconnected. Previews expired. Waiting for reconnection…')):busy&&h('progress',{'aria-label':text('处理中…','Working…')}),
+          (error||uncertain)&&h('div',{role:'alert',tabIndex:-1,ref:resultBox},error,uncertain&&h('p',null,text('保存结果尚未核验，请刷新列表核对后再操作。','Save outcome unknown. Refresh and check the list before continuing.'))),
+          saved&&h('p',{role:'status',tabIndex:-1,ref:resultBox},bulk?text('已保存并核验所选模型的思考档位。','Saved and verified reasoning levels for the selected models.'):text('已保存并核验当前模型容量。','Saved and verified current model capacities.')));
       }
       return ctx.slots.inject('settings.models.provider-card',()=>{
         const previous=ctx.slots.entries('settings.models.provider-card').filter(entry=>entry.options.key==='llm-pi-ai').sort((a,b)=>(b.options.priority??0)-(a.options.priority??0))[0];
@@ -576,16 +612,64 @@ window.__ModuleLoader__.load({
         key:JSON.stringify([provider,model,reasoningEffort,meta.defaultEffort,levels.map(x=>x.id)])};
     }
 
-    async function commitEffort(directory,expected,id,locked){
+    // Keep the last confirmed choice on this client, never infer it from a catalog
+    // default. A pair of IDs is a tuple, not a potentially ambiguous joined string.
+    function flightMemory(storage){
+      const key='atelier.flight.v1';
+      const valid=x=>typeof x==='string'&&x.length>0&&x.length<=512&&!/[\x00-\x1f]/.test(x);
+      function rows(){
+        const raw=storage.getItem(key);
+        if(raw===null)return [];
+        if(typeof raw!=='string'||raw.length>500000)throw Error('Invalid flight data');
+        const data=JSON.parse(raw);
+        if(!Array.isArray(data)||!data.every(row=>Array.isArray(row)&&row.length===3&&row.every(valid)))throw Error('Invalid flight data');
+        return data.slice(-100);
+      }
+      const same=([a,b],v)=>a===v.provider&&b===v.model;
+      return {
+        read(v){try{return rows().findLast(row=>same(row,v))?.[2]??null;}catch{return undefined;}},
+        update(v,id){
+          try{
+            if(!valid(v.provider)||!valid(v.model))return false;
+            const data=rows().filter(row=>!same(row,v));
+            if(id!==null){
+              if(!valid(id)||v.state!=='ready'||!v.explicit||id!==v.currentId||!v.levels.some(x=>x.id===id))return false;
+              data.push([v.provider,v.model,id]);
+            }
+            if(data.length)storage.setItem(key,JSON.stringify(data.slice(-100)));else storage.removeItem(key);
+            return this.read(v)===id;
+          }catch{return false;}
+        },
+        clear(){try{storage.removeItem(key);return storage.getItem(key)===null;}catch{return false;}}
+      };
+    }
+
+    async function commitEffort(directory,expected,id,locked,{signal,timeout=3500}={}){
       const live=effortView(directory.store.getSnapshot());
-      if(locked||live.state!=='ready'||expected!==live.key||id===live.currentId||!live.levels.some(x=>x.id===id))return false;
+      if(signal?.aborted||locked||live.state!=='ready'||expected!==live.key||id===live.currentId||!live.levels.some(x=>x.id===id))return false;
       const result=await directory.select({provider:live.provider,model:live.model,reasoningEffort:id});
+      if(signal?.aborted)return false;
       if(!result?.ok)throw Error(result?.error?.message||'');
-      return true;
+      // Native select can resolve ok for a superseded generation. Wait only for
+      // the matching explicit projection and never resubmit a timed-out change.
+      return new Promise(resolve=>{
+        let off,timer,done=false;
+        const stop=()=>finish(false);
+        function finish(ok){if(done)return;done=true;clearTimeout(timer);off?.();signal?.removeEventListener('abort',stop);resolve(ok);}
+        function check(){
+          const v=effortView(directory.store.getSnapshot());
+          if(signal?.aborted||v.state!=='ready'||v.provider!==live.provider||v.model!==live.model||!v.levels.some(x=>x.id===id))return stop();
+          if(v.explicit&&v.currentId===id)return finish(true);
+          if(v.key!==expected)stop();
+        }
+        timer=setTimeout(stop,timeout);signal?.addEventListener('abort',stop,{once:true});
+        off=directory.store.subscribe(check);if(done)off();else check();
+      });
     }
 
     function installNativeEffort(ctx,React){
       const h=React.createElement,key='atelier-native-effort';
+      const memory=flightMemory({getItem:k=>localStorage.getItem(k),setItem:(k,v)=>localStorage.setItem(k,v),removeItem:k=>localStorage.removeItem(k)});
       const useLanguage=()=>React.useSyncExternalStore(cb=>ctx.locale.subscribe(cb),()=>ctx.locale.getSnapshot().active).startsWith('zh');
       const title=zh=>zh?'飞船 · 思考强度':'Reasoning · Flight';
       const css=`.atelier-effort-row,.atelier-flight button{background:transparent;color:var(--dsw-alias-label-primary);border:0;border-radius:6px;width:100%;font:inherit;cursor:pointer;padding:7px 10px}
@@ -608,40 +692,70 @@ window.__ModuleLoader__.load({
         const subscribe=React.useCallback(fn=>d.store.subscribe(fn),[d]);
         const state=React.useSyncExternalStore(subscribe,()=>d.store.getSnapshot());
         const v=effortView(state),[draft,setDraft]=React.useState(null),[failed,setFailed]=React.useState(false);
-        const mounted=React.useRef(false),writing=React.useRef(false);
-        React.useLayoutEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[d]);
-        React.useEffect(()=>{if(d.store.getSnapshot().status==='idle')d.load().catch(()=>{if(mounted.current)setFailed(true);});},[d]);
+        const mounted=React.useRef(false),writing=React.useRef(null),slider=React.useRef(null);
+        const [working,setWorking]=React.useState(false),[notice,setNotice]=React.useState('');
+        const [epoch,reset]=React.useReducer(n=>n+1,0);
+        React.useLayoutEffect(()=>{
+          mounted.current=true;
+          function invalidate(){writing.current?.abort();writing.current=null;setWorking(false);setDraft(null);setFailed(false);setNotice('');reset();}
+          const off=ctx.connection.generation.subscribe(invalidate);
+          return()=>{mounted.current=false;writing.current?.abort();writing.current=null;off();};
+        },[d]);
+        React.useEffect(()=>{let active=true;if(d.store.getSnapshot().status==='idle')d.load().catch(()=>{if(active)setFailed(true);});return()=>{active=false;};},[d,epoch,state.status]);
+        React.useEffect(()=>{setNotice('');},[d,v.provider,v.model]);
         React.useLayoutEffect(()=>{setDraft(null);},[v.key,d]);
         const box=(...children)=>h('div',{className:'atelier-flight'},h('style',null,css),...children);
         if(v.state==='error'||failed)return box(h('span',{role:'status'},t('模型目录读取或选择失败','Directory or selection failed')),h('button',{autoFocus:true,type:'button',disabled:p.locked,onClick:async()=>{try{await d.load();if(mounted.current)setFailed(false);}catch{if(mounted.current)p.reportFailure(t('无法读取目录','Could not load models'));}}},t('重试','Retry')));
-        if(v.state!=='ready')return box(h('span',{role:'status'},v.state==='busy'?t('正在同步…','Syncing…'):v.state==='missing'?t('请先选择可用模型','Select an available model first'):t('该模型没有可选思考档位','No selectable reasoning levels')),v.state==='empty'&&h('small',null,`${v.provider} / ${v.model} · `,v.deepseek?t('由适配器提供可用档位。','Levels come from the adapter.'):t('设置 → 模型 → 对应渠道 → 补充思考档位。不能批量修改时，编辑提供商并展开模型的「推理等级」。只声明上游支持的档位。','Settings → Models → provider → Add reasoning levels. For single edits, expand the model in the provider editor. Declare only supported levels.')));
+        const remembered=v.provider?memory.read(v):null;
+        if(v.state!=='ready')return box(h('span',{role:'status'},v.state==='busy'?t('正在同步…','Syncing…'):v.state==='missing'?t('请先选择可用模型','Select an available model first'):t('该模型没有可选思考档位','No selectable reasoning levels')),v.state==='empty'&&h('small',null,`${v.provider} / ${v.model} · `,v.deepseek?t('由适配器提供可用档位。','Levels come from the adapter.'):t('pi-ai 渠道：设置 → 模型 → 对应渠道 → 补充思考档位。也可在模型选项中编辑「推理等级」。只声明上游支持的档位。','For pi-ai: Settings → Models → provider → Add reasoning levels. For single edits, expand the model in the provider editor. Declare only supported levels.')),remembered&&h('button',{type:'button',disabled:p.locked||working,onClick:forget,autoFocus:true},t('清除已不可用的记忆','Forget unavailable level')),notice&&h('small',{role:'status'},notice));
         const label=id=>v.levels.find(x=>x.id===id)?.name||id||t('提供商默认','Provider default');
         const selected=draft?.key===v.key?draft.id:v.currentId;
         const idx=v.levels.findIndex(x=>x.id===selected),last=v.levels.length-1;
         const unknown=!v.levels.some(x=>x.id===v.currentId);
-        const disabled=p.locked||idx<0||selected===v.currentId;
+        const canRecall=remembered&&v.levels.some(x=>x.id===remembered);
+        const disabled=working||p.locked||idx<0||selected===v.currentId;
+        function recall(){
+          if(p.locked||working||!canRecall||memory.read(v)!==remembered)return;
+          setDraft({key:v.key,id:remembered});setNotice('');slider.current?.focus();
+        }
+        function forget(){
+          if(working||p.locked)return;
+          const ok=remembered===undefined?memory.clear():memory.update(v,null);
+          setDraft(null);setNotice(ok?t('已清除记忆，当前档位不变。','Memory cleared. Selection unchanged.'):t('本地存储不可用','Local storage unavailable'));slider.current?.focus();
+        }
         const count=last+Number(unknown),position=count?(idx+Number(unknown))/count:0.5;
         async function apply(){
           if(disabled||writing.current||!mounted.current)return;
-          writing.current=true;
+          const generation=ctx.connection.generation.getSnapshot();if(!generation)return;
+          const operation=new AbortController();writing.current=operation;setWorking(true);setNotice('');
+          const current=()=>mounted.current&&!operation.signal.aborted&&writing.current===operation&&ctx.connection.generation.getSnapshot()===generation&&ctx.modelDirectories.directoryFor(p.sessionId)===d;
           try{
-            if(ctx.modelDirectories.directoryFor(p.sessionId)!==d)return;
-            const ok=await commitEffort(d,v.key,selected,p.locked);
-            if(mounted.current&&ok)p.dismiss();
-          }catch(e){if(mounted.current)p.reportFailure(e.message||t('思考强度更新失败','Reasoning selection failed'));}
-          finally{writing.current=false;}
+            if(!current())return;
+            const ok=await commitEffort(d,v.key,selected,p.locked,{signal:operation.signal});
+            if(!current())return;
+            const applied=effortView(d.store.getSnapshot());
+            if(applied.provider!==v.provider||applied.model!==v.model)return;
+            if(!ok||!applied.explicit||applied.currentId!==selected){p.reportFailure(t('未确认新档位，请核对当前选择。','Selection not confirmed. Check the current level.'));return;}
+            if(!memory.update(applied,selected)){p.reportFailure(t('档位已生效，但无法保存本地记忆。','Level applied, but local memory could not be saved.'));return;}
+            p.dismiss();
+          }catch(e){if(mounted.current&&!operation.signal.aborted)p.reportFailure(e.message||t('思考强度更新失败','Reasoning selection failed'));}
+          finally{if(writing.current===operation){writing.current=null;setWorking(false);}}
         }
         const changed=idx>=0&&selected!==v.currentId;
         return box(h('strong',null,title(zh)),h('small',null,`${v.provider} / ${v.model}`),
           h('div',null,t('当前：','Current: '),label(v.currentId),!v.explicit&&v.defaultId?t('（目录默认）',' (catalog default)'):null),
           h('div',{className:'af-effort-slider','data-top':idx===last?'':undefined,style:{'--af-progress':`${position*100}%`}},
             h('div',{className:'af-effort-track'}),
-            h('input',{type:'range',className:'af-effort-input',autoFocus:true,disabled:p.locked,min:unknown?-1:0,max:last,step:1,value:idx,'aria-label':title(zh),'aria-valuetext':label(selected),
+            h('input',{ref:slider,type:'range',className:'af-effort-input',autoFocus:true,disabled:p.locked||working,min:unknown?-1:0,max:last,step:1,value:idx,'aria-label':title(zh),'aria-valuetext':label(selected),
               onChange:e=>setDraft({key:v.key,id:v.levels[Number(e.currentTarget.value)]?.id??v.currentId}),
-              onKeyDown:e=>{if(e.nativeEvent.isComposing)return;if(e.key.startsWith('Arrow'))e.stopPropagation();if(e.key==='Enter'){e.preventDefault();e.stopPropagation();if(!e.repeat)void apply();}}}),
+              onKeyDown:e=>{if(e.nativeEvent.isComposing)return;if(e.key.startsWith('Arrow')||['Home','End','PageUp','PageDown'].includes(e.key))e.stopPropagation();if(e.key==='Enter'){e.preventDefault();e.stopPropagation();if(!e.repeat)void apply();}if(!e.repeat&&e.key==='r'&&!(e.altKey||e.ctrlKey||e.metaKey))recall();if(e.key==='Delete'&&!e.repeat&&remembered)forget();}}),
             h('div',{className:'af-effort-knob','aria-hidden':true})),
           h('div',{role:'status'},changed?t('预览：','Preview: ')+label(selected):t('方向键调整，回车应用','Arrows to adjust · Enter to apply')),
           h('small',null,v.levels.map(x=>x.name||x.id).join(' · ')),
+          remembered&&h('small',null,t('上次：','Last: '),label(remembered),!canRecall?t('（已不可用）',' (unavailable)'):null),
+          canRecall&&remembered!==v.currentId&&h('button',{type:'button',disabled:p.locked||working,onClick:recall},t('恢复到预览 · R','Preview last · R')),
+          remembered!==null&&h('button',{type:'button',disabled:p.locked||working,onClick:forget},remembered===undefined?t('重置损坏的本地记忆','Reset local memory'):t('清除此模型记忆 · Delete','Forget model · Delete')),
+          notice&&h('small',{role:'status'},notice),
           h('small',null,p.child?t('仅更改此子会话的后续请求。','Future requests in this child session only.'):t('下次请求生效。DSH 也会尝试保存为新会话默认值。','Applies next request. DSH also tries to save this as the default for new sessions.')),
           h('button',{type:'button',disabled,onClick:apply},t('应用','Apply')));
       }

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {effortView,commitEffort,installNativeEffort} from './reasoning-appearance.mjs';
+import {effortView,commitEffort,installNativeEffort,flightMemory} from './reasoning-appearance.mjs';
+import {createModelManager} from './model-manager.mjs';
+import {modelEffortDraft,modelEffortPreviewMatches} from './model-settings-ui.mjs';
 
 function snapshot(provider='route-a',ids=['low','high'],defaultEffort='low'){
   const group=(id,efforts)=>({id,models:[{id:'shared',reasoning:{efforts:efforts.map(id=>({id,name:id})),defaultEffort}}]});
@@ -25,17 +27,66 @@ test('DeepSeek off follows the official selector; third-party levels keep their 
 });
 test('only an explicit changed, supported choice on a matching ready snapshot reaches native select',async()=>{
   const calls=[];let s=snapshot();const expected=effortView(s).key;
-  const d={store:{getSnapshot:()=>s},select:async choice=>{calls.push(choice);return {ok:true};}};
+  const d={store:{getSnapshot:()=>s,subscribe:()=>()=>{}},select:async choice=>{calls.push(choice);s={...s,current:choice};return {ok:true};}};
   for(const [choice,locked] of [['high',true],['max',false],['low',false]])assert.equal(await commitEffort(d,expected,choice,locked),false);
   for(const changed of [snapshot('b'),snapshot('route-a',['medium','high']),{...snapshot(),pending:{}},{...snapshot(),status:'loading'},{...snapshot(),routable:false}]){
     s=changed;assert.equal(await commitEffort(d,expected,'high',false),false);
   }
   assert.deepEqual(calls,[]);s=snapshot();assert.equal(await commitEffort(d,expected,'high',false),true);
   assert.deepEqual(calls,[{provider:'route-a',model:'shared',reasoningEffort:'high'}]);
-  d.select=async()=>({ok:false,error:{message:'locked'}});await assert.rejects(commitEffort(d,expected,'high',false),/locked/);
+  s=snapshot();d.select=async()=>({ok:false,error:{message:'locked'}});await assert.rejects(commitEffort(d,expected,'high',false),/locked/);
   assert.equal(effortView(s).currentId,'low');
+});
+test('native success needs an explicit matching projection; aborted or late changes do not confirm',async()=>{
+  for(const mode of ['confirmed','missing','switched','reset','implicit']){
+    let s=snapshot();const controller=new AbortController(),listeners=new Set();
+    const d={store:{getSnapshot:()=>s,subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn);}},select:async()=>({ok:true})};
+    const result=commitEffort(d,effortView(s).key,'high',false,{signal:controller.signal,timeout:10});
+    await Promise.resolve();
+    if(mode==='reset')controller.abort();
+    if(mode==='switched')s=snapshot('other');
+    if(mode==='implicit')s=snapshot('route-a',['low','high'],'high');
+    if(mode==='confirmed'||mode==='reset')s.current.reasoningEffort='high';
+    for(const fn of listeners)fn();
+    assert.equal(await result,mode==='confirmed',mode);assert.equal(listeners.size,0);
+  }
+});
+test('device memory is route-specific, explicit, bounded, removable and never selects by itself',()=>{
+  const data=new Map(),storage={getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
+  const m=flightMemory(storage),s=snapshot();assert.equal(m.update(effortView(s),'low'),false);
+  s.current.reasoningEffort='high';const a=effortView(s),b={...a,provider:'b'},c={...a,model:'c'};
+  assert.equal(m.update(a,'high'),true);assert.equal(m.read(b),null);assert.equal(m.read(c),null);
+  assert.equal(flightMemory(storage).read(a),'high');assert.equal(m.update(a,'max'),false);
+  assert.equal(m.update(b,'high'),true);assert.equal(m.update(a,null),true);assert.equal(m.read(b),'high');
+  for(let n=0;n<101;n++)m.update({...a,model:String(n)},'high');assert.equal(m.read(b),null);
+  data.set([...data.keys()][0],'malformed');assert.equal(m.read(b),undefined);assert.equal(m.clear(),true);
+  assert.equal(flightMemory(null).update(a,'high'),false);
 });
 test('only two additive menu slots; registration does not select or open a model',()=>{
   const rows=[];installNativeEffort({slots:{inject:(_,fn)=>fn(),register:opts=>rows.push(opts)}},{createElement(){throw Error('unexpected render');}});
   assert.equal(rows[0].name,'conversation.input.model.options');assert.equal(rows[1].name,'conversation.input.model.pane');assert.equal(rows[0].id,rows[1].key);
+});
+
+test('empty provider → guarded bulk edit → catalog refresh → explicit choice → route-local recall',async()=>{
+  const provider='sample',row={id:'shared',contextWindow:12000},route={api:'openai-completions',models:[row]};
+  const layer={providers:{sample:route}};
+  let rev=1,requests=0;
+  const settings={describe:()=>[{ns:'llm-pi-ai',user:layer,value:layer,secrets:[],revision:rev}],
+    mutate:async(ns,ops,r)=>{assert.equal(r,rev++);assert.equal(ops.length,1);row.reasoningEfforts=ops[0].value;}};
+  const llm={listConfigurableProviders:()=>[{provider,settingsNs:'llm-pi-ai',settingsPath:['providers',provider]}],listModels:async()=>[row],
+    resolveModelInfo:async()=>({id:row.id,provider,reasoning:row.reasoningEfforts?{efforts:Object.keys(row.reasoningEfforts).map(id=>({id}))}:undefined})};
+  const manager=createModelManager({get:k=>({llm,settings}[k])},{makeId:()=> 'test'});
+  const models=(await manager.operate({action:'models',provider})).models;
+  const draft=modelEffortDraft(models,[row.id],{low:'low',high:'high'},null,provider);
+  const preview=await manager.operate({action:'effort-preview',provider,...draft});
+  assert.equal(modelEffortPreviewMatches(preview,draft),true);assert.equal(row.reasoningEfforts,undefined);
+  const result=await manager.operate({action:'effort-apply',provider,previewId:preview.previewId});
+  const state=snapshot(provider,result.models[0].efforts);assert.equal(row.contextWindow,12000);
+  const dir={store:{getSnapshot:()=>state,subscribe:()=>()=>{}},select:async sel=>{requests++;state.current=sel;return {ok:true};}};
+  let raw=null;const memory=flightMemory({setItem:(_,v)=>{raw=v;},getItem:()=>raw,removeItem:()=>{raw=null;}});
+  assert.equal(await commitEffort(dir,effortView(state).key,'high',false),true);
+  assert.equal(memory.update(effortView(state),'high'),true);
+  assert.equal(memory.read(effortView(snapshot('other-route'))),null);
+  assert.equal(memory.read(effortView(snapshot(provider))),'high');
+  assert.equal(requests,1);
 });

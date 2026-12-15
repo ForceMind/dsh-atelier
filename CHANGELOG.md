@@ -4,6 +4,8 @@ All notable public-release changes are documented here. Versions follow Semantic
 
 ## [Unreleased] — standalone workbench
 
+- The flight panel remembers only confirmed selections for an exact provider/model pair. Restore to preview or forget the choice without changing the current level. Reconnection discards stale replies.
+
 - Development build for DSH 0.3.0-rc.2: preview reasoning levels in the native model menu. Applying in a regular session also asks DSH to save the new-session default.
 - Bulk reasoning declarations for eligible pi-ai models use a separate preview and revision-checked save. No automatic model probes, existing capability replacement or automatic session selection.
 

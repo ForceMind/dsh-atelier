@@ -36,9 +36,21 @@ export function modelReviewCurrent(review,provider,mode,sequence,now){
     typeof review.previewId==='string'&&!!review.previewId&&now<review.expires;
 }
 
+export function modelRequestCurrent(source,generation,sequence,current){
+  return !!generation&&sequence===current&&generation===source.getSnapshot();
+}
+
+export function modelPanelFocus(outcome,reviewFocused,focusElsewhere){
+  if(outcome==='expired')return reviewFocused?'preview':null;
+  if(focusElsewhere)return null;
+  return outcome==='review'?'review':outcome==='result'?'result':null;
+}
+
 export function installModelSettings(ctx,React,call){
   const h=React.createElement;
+  const source=ctx.connection.generation,subscribe=listener=>source.subscribe(listener),snapshot=()=>source.getSnapshot();
   function Manager({fixedProvider}){
+    const generation=React.useSyncExternalStore(subscribe,snapshot);
     React.useSyncExternalStore(listener=>ctx.locale.subscribe(listener),()=>ctx.locale.getSnapshot());
     const zh=ctx.locale.getSnapshot().active.startsWith('zh'),text=(cn,en)=>zh?cn:en;
     const [providers,setProviders]=React.useState([]),[provider,setProvider]=React.useState(fixedProvider??''),[models,setModels]=React.useState([]);
@@ -47,7 +59,14 @@ export function installModelSettings(ctx,React,call){
     const [mode,setMode]=React.useState('model'),[selected,setSelected]=React.useState([]),[efforts,setEfforts]=React.useState({});
     const request=React.useRef(0),bulk=mode==='effort';
     const reviewTitle=React.useRef(null),previewButton=React.useRef(null);
-    React.useEffect(()=>{if(preview)reviewTitle.current?.focus();},[preview]);
+    const reviewBox=React.useRef(null),resultBox=React.useRef(null),focusPending=React.useRef(false);
+    const saving=React.useRef(false),[uncertain,setUncertain]=React.useState(false);
+    React.useLayoutEffect(()=>{
+      if(busy||!focusPending.current)return;
+      focusPending.current=false;
+      const target=preview?reviewTitle.current:resultBox.current,doc=target?.ownerDocument;
+      if(target&&modelPanelFocus(preview?'review':'result',false,doc.activeElement!==doc.body&&doc.activeElement!==previewButton.current))target.focus();
+    },[busy,preview,error,saved,uncertain]);
     function cancelReview(){invalidate();previewButton.current?.focus();}
     const draft=modelEffortDraft(models,selected,efforts,channelReasoning,provider);
     const expired=text('预览已失效，请重新预览。','Preview expired. Preview again.');
@@ -55,38 +74,53 @@ export function installModelSettings(ctx,React,call){
     function invalidate(){request.current++;setPreview(null);setSaved(false);setError('');}
     function resetDraft(){setSelected([]);setEfforts({});setContext('');setOutput('');}
     async function run(action,input,accept){
+      if(!generation||generation!==snapshot())return;
       invalidate();const sequence=request.current;
+      const current=()=>modelRequestCurrent(source,generation,sequence,request.current);
+      saving.current=action.endsWith('-apply');focusPending.current=action!=='models';
       setBusy(true);
       try{
         const result=await call(action,input);
-        if(sequence!==request.current)return;
+        if(!current())return;
         if(result.provider!==undefined&&result.provider!==(input.provider??provider))throw new Error(mismatch);
         accept(result,sequence);
-      }catch(err){if(sequence===request.current)setError(err.message||String(err));}
-      finally{if(sequence===request.current)setBusy(false);}
+      }catch(err){if(current()){
+        if(saving.current){setUncertain(true);setModels([]);resetDraft();}
+        setError(err?.message||String(err));
+      }}finally{if(current()){saving.current=false;setBusy(false);}}
     }
     function load(id){
       setProvider(id);resetDraft();setModels([]);setChannelReasoning(null);
       if(!id){invalidate();setBusy(false);return;}
       return run('models',{provider:id},result=>{
         if(result.provider!==id||!Array.isArray(result.models))throw new Error(mismatch);
-        setModels(result.models);setChannelReasoning(result.channelReasoning??null);
+        setModels(result.models);setChannelReasoning(result.channelReasoning??null);setUncertain(false);
       });
     }
-    React.useEffect(()=>{
-      if(fixedProvider)load(fixedProvider);
+    React.useLayoutEffect(()=>{
+      const interrupted=saving.current;
+      saving.current=false;
+      if(interrupted)setUncertain(true);
+      if(!generation||interrupted||uncertain){
+        invalidate();setModels([]);resetDraft();setChannelReasoning(null);setBusy(!generation);
+      }else if(fixedProvider)load(fixedProvider);
       else run('models',{},result=>setProviders(result.providers));
       return ()=>{request.current++;};
-    },[fixedProvider]);
+    },[fixedProvider,generation]);
+    function expireReview(){
+      const box=reviewBox.current;
+      if(modelPanelFocus('expired',box?.contains(box.ownerDocument.activeElement)))previewButton.current?.focus();
+      invalidate();setError(expired);
+    }
     React.useEffect(()=>{
       if(!preview)return;
       const timer=setTimeout(()=>{
-        if(request.current===preview.sequence){invalidate();setError(expired);}
+        if(request.current===preview.sequence)expireReview();
       },Math.max(0,preview.expires-Date.now()));
       return ()=>clearTimeout(timer);
     },[preview,expired]);
     function prepare(){
-      if(busy||!provider||(bulk&&draft.issue))return;
+      if(busy||uncertain||!provider||(bulk&&draft.issue))return;
       const changes={};
       if(context.trim())changes.contextWindow=Number(context);
       if(output.trim())changes.maxTokens=Number(output);
@@ -99,7 +133,8 @@ export function installModelSettings(ctx,React,call){
       });
     }
     function apply(){
-      if(busy||!modelReviewCurrent(preview,provider,mode,request.current,Date.now()))return;
+      if(busy||uncertain||!preview||preview.sequence!==request.current)return;
+      if(!modelReviewCurrent(preview,provider,mode,request.current,Date.now())){expireReview();return;}
       if(bulk&&!modelEffortPreviewMatches(preview,draft)){invalidate();setError(mismatch);return;}
       const {previewId}=preview;
       return run(bulk?'effort-apply':'model-apply',bulk?{provider,previewId}:{previewId},result=>{
@@ -147,7 +182,7 @@ export function installModelSettings(ctx,React,call){
       capacityField(text('统一最大输出 tokens（留空不改）','Max output tokens (blank keeps existing)'),output,setOutput)),
       h('p',null,text('仅填写渠道真实支持的容量；改大数字不会提高模型能力。预览覆盖当前全部模型，并同时修改渠道默认值。新增模型如有自己的容量仍会优先使用自己的值。','Use capacities actually supported upstream. Larger numbers do not expand a model. Preview targets every current model plus provider defaults; future models with explicit limits still take precedence.')),
       button(text('预览覆盖全部模型','Preview all-model override'),prepare,!models.length||(!context.trim()&&!output.trim()),{ref:previewButton}));
-    const review=()=>h('div',{className:'atelier-model-warning'},
+    const review=()=>h('div',{className:'atelier-model-warning',ref:reviewBox},
       h('h4',{ref:reviewTitle,tabIndex:-1},`${text('待确认','Review')} · ${provider} · ${preview.rows.length} ${text('个模型','models')}`),
       preview.warnings.map((warning,i)=>h('p',{key:i},warning==='仅声明所选模型的推理档位，不改渠道默认值。请确认上游支持这些 API 映射；保存不会发送测试请求。'
         ?text(warning,'Only selected models receive levels. Provider defaults stay unchanged. Check API mappings with your provider; saving sends no test request.'):warning)),
@@ -170,8 +205,9 @@ export function installModelSettings(ctx,React,call){
         modelTable,h('p',null,`${text('渠道思考回退（只读）','Channel reasoning fallback (read-only)')}: ${channelReasoning??'—'}`),
         h('p',null,text('当前档位与目录默认来自宿主模型服务，不代表当前会话选择。显式请求档位可覆盖渠道回退。','Levels and catalog defaults come from the host model service, not the session selection. Explicit request efforts may override the channel fallback.')),
         bulk?effortFields():capacityFields(),preview&&review()),
-      busy&&h('progress',{'aria-label':text('处理中…','Working…')}),error&&h('p',{role:'alert'},error),
-      saved&&h('p',{role:'status'},bulk?text('已保存并核验所选模型的思考档位。','Saved and verified reasoning levels for the selected models.'):text('已保存并核验当前模型容量。','Saved and verified current model capacities.')));
+      !generation?h('p',{role:'status'},text('连接中断，预览已失效。正在等待重连…','Disconnected. Previews expired. Waiting for reconnection…')):busy&&h('progress',{'aria-label':text('处理中…','Working…')}),
+      (error||uncertain)&&h('div',{role:'alert',tabIndex:-1,ref:resultBox},error,uncertain&&h('p',null,text('保存结果尚未核验，请刷新列表核对后再操作。','Save outcome unknown. Refresh and check the list before continuing.'))),
+      saved&&h('p',{role:'status',tabIndex:-1,ref:resultBox},bulk?text('已保存并核验所选模型的思考档位。','Saved and verified reasoning levels for the selected models.'):text('已保存并核验当前模型容量。','Saved and verified current model capacities.')));
   }
   return ctx.slots.inject('settings.models.provider-card',()=>{
     const previous=ctx.slots.entries('settings.models.provider-card').filter(entry=>entry.options.key==='llm-pi-ai').sort((a,b)=>(b.options.priority??0)-(a.options.priority??0))[0];

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {canAddModelEfforts,modelEffortDraft,modelEffortPreviewMatches,modelReviewCurrent} from './model-settings-ui.mjs';
+import {canAddModelEfforts,modelEffortDraft,modelEffortPreviewMatches,modelReviewCurrent,modelRequestCurrent,modelPanelFocus} from './model-settings-ui.mjs';
 
 const eligible=id=>({id,effortEligible:true,efforts:[]});
 const models=[eligible('a'),eligible('b'),{...eligible('existing'),efforts:['high']},{...eligible('protected'),effortEligible:false}];
@@ -45,4 +45,26 @@ test('provider, mode, sequence and expiry independently invalidate confirmation'
   assert.equal(current({}),true);
   for(const patch of [{provider:'q'},{mode:'model'},{sequence:1},{expires:299999},{previewId:''}])assert.equal(current(patch),false);
   assert.equal(modelReviewCurrent(null,'p','effort',3,0),false);
+});
+
+test('connection loss and replacement reject old replies even before the next render',()=>{
+  const original={clientId:'a'};let live=original;
+  const source={getSnapshot:()=>live};
+  assert.equal(modelRequestCurrent(source,original,1,1),true);
+  assert.equal(modelRequestCurrent(source,original,1,2),false);
+  live=undefined;
+  assert.equal(modelRequestCurrent(source,original,1,1),false);
+  assert.equal(modelRequestCurrent(source,live,1,1),false);
+  live={...original};
+  assert.equal(modelRequestCurrent(source,original,1,1),false);
+  assert.equal(modelRequestCurrent(source,live,2,2),true);
+});
+
+test('expiry only rescues review focus; async feedback never steals focus elsewhere',()=>{
+  assert.equal(modelPanelFocus('expired',true,false),'preview');
+  assert.equal(modelPanelFocus('expired',false,false),null);
+  for(const outcome of ['review','result']){
+    assert.equal(modelPanelFocus(outcome,false,false),outcome);
+    assert.equal(modelPanelFocus(outcome,false,true),null);
+  }
 });
