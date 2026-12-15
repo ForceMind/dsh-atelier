@@ -74,9 +74,9 @@ test('device memory is route-specific, explicit, bounded, removable and never se
   data.set([...data.keys()][0],'malformed');assert.equal(m.read(b),undefined);assert.equal(m.clear(),true);
   assert.equal(flightMemory(null).update(a,'high'),false);
 });
-test('only two additive menu slots; registration does not select or open a model',()=>{
+test('one inline root contribution without a duplicate effort pane or replacement selector',()=>{
   const rows=[];installNativeEffort({slots:{inject:(_,fn)=>fn(),register:opts=>rows.push(opts)}},{createElement(){throw Error('unexpected render');}});
-  assert.equal(rows[0].name,'conversation.input.model.options');assert.equal(rows[1].name,'conversation.input.model.pane');assert.equal(rows[0].id,rows[1].key);
+  assert.deepEqual(rows,[{name:'conversation.input.model.options',id:'atelier-native-effort',order:-25}]);
 });
 
 test('empty provider → guarded bulk edit → catalog refresh → explicit choice → route-local recall',async()=>{

@@ -125,49 +125,43 @@ export function installNativeEffort(ctx,React){
   const memory=flightMemory({getItem:k=>localStorage.getItem(k),setItem:(k,v)=>localStorage.setItem(k,v),removeItem:k=>localStorage.removeItem(k)});
   const useLanguage=()=>React.useSyncExternalStore(cb=>ctx.locale.subscribe(cb),()=>ctx.locale.getSnapshot().active).startsWith('zh');
   const title=zh=>zh?'思考强度':'Reasoning effort';
-  const css=`.atelier-effort-row,.atelier-flight button{background:transparent;color:var(--dsw-alias-label-primary);border:0;border-radius:6px;width:100%;font:inherit;cursor:pointer;padding:7px 10px}
-  .atelier-effort-row{display:flex;justify-content:space-between;align-items:center}.atelier-effort-row:hover,.atelier-flight button:hover{background:var(--dsw-alias-bg-layer-2)}
-  .atelier-flight{box-sizing:border-box;width:100%;max-width:320px;min-width:0;padding:7px 8px;color:var(--dsw-alias-label-primary);font-size:12px;line-height:1.4;overflow-wrap:anywhere}
-  .atelier-flight small,.atelier-flight summary{color:var(--dsw-alias-label-secondary);font-size:11px}.atelier-flight summary{cursor:pointer}
-  .atelier-flight header,.atelier-flight footer{display:flex;gap:4px;justify-content:space-between;align-items:center;flex-wrap:wrap}.atelier-flight header{font-weight:600}.atelier-flight header output{font-weight:500;color:var(--dsw-alias-brand-primary)}
-  .atelier-flight .af-effort-slider{position:relative;isolation:isolate;cursor:grab;touch-action:pan-y;user-select:none;outline-offset:2px;border-radius:8px;margin-top:3px}.atelier-flight .af-effort-track{position:absolute;overflow:hidden;pointer-events:none}.atelier-flight .af-effort-knob{position:absolute;top:50%;pointer-events:none;scale:.65;transform-origin:0 0}.atelier-flight .af-effort-slider:active{cursor:grabbing}.atelier-flight .af-effort-slider:active .af-effort-knob{transition:none!important}
-  .atelier-flight .af-stop{position:absolute;top:50%;width:5px;height:5px;background:#d9efff;border-radius:50%;transform:translate(-50%,-50%);box-shadow:0 0 6px #91d9ff}
-  .atelier-flight .af-labels{display:grid;grid-template-columns:repeat(var(--af-count),minmax(0,1fr));align-items:stretch;direction:ltr}.atelier-flight .af-labels button{font-size:11px;letter-spacing:-.25px;min-width:0;min-height:28px;padding:2px 0;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.atelier-flight .af-labels button[aria-pressed=true]{color:var(--dsw-alias-brand-primary);font-weight:650;background:var(--dsw-alias-bg-layer-2)}
-  .atelier-flight button:disabled{opacity:.55;cursor:default}.atelier-flight :focus-visible{outline:2px solid var(--dsw-alias-brand-primary)}.atelier-flight footer{margin-top:4px;font-size:11px}.atelier-flight footer button{padding:2px 3px;width:auto;color:var(--dsw-alias-label-secondary)}.atelier-flight details{width:100%}.atelier-flight details button{margin:2px 0}.atelier-flight .af-park{position:relative;display:inline-block;vertical-align:middle;width:34px;height:17px}.atelier-flight .af-park .af-effort-knob{left:50%;scale:.32}
-  .atelier-flight .af-park.af-effort-slider{height:17px!important;cursor:default;pointer-events:none}.atelier-flight .af-park .af-effort-knob{left:50%!important}.atelier-flight header output{max-width:65%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.atelier-flight .af-effort-slider:not(.af-park){margin:5px 0 1px}.atelier-flight .af-effort-slider:focus-visible{outline-offset:0}
-  @media(forced-colors:active){.atelier-flight .af-stop{background:CanvasText}.atelier-flight .af-labels button[aria-pressed=true]{outline:1px solid Highlight}}`;
-  function Entry(p){
-    const label=title(useLanguage());
-    return h(React.Fragment,null,h('style',null,css),h('button',{type:'button',className:'atelier-effort-row',role:'menuitem','data-model-menu-pane':key,disabled:p.locked,onClick:()=>p.openPane({key,title:label})},label,h('span',{'aria-hidden':true},'›')));
-  }
+  const css=`[data-model-menu][role=menu]:has(.atelier-flight[data-ready]){width:min(320px,calc(100vw - 24px));max-width:calc(100vw - 24px)}
+  .atelier-flight{box-sizing:border-box;width:100%;min-width:0;padding:5px 12px 6px;color:var(--dsw-alias-label-primary);font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+  .atelier-flight button{border:0;background:transparent;color:inherit;padding:0;font:inherit;cursor:pointer;border-radius:6px}
+  .atelier-flight button:hover{background:var(--dsw-alias-bg-layer-2)}.atelier-flight button:disabled{opacity:.55;cursor:default}.atelier-flight :focus-visible{outline:2px solid var(--dsw-alias-brand-primary)}
+  .atelier-flight .af-effort-slider{position:relative;isolation:isolate;cursor:grab;touch-action:pan-y;user-select:none;outline-offset:2px;border-radius:8px;margin:4px 0 5px}.atelier-flight .af-effort-track{position:absolute;overflow:hidden;pointer-events:none}.atelier-flight .af-effort-knob{position:absolute;top:50%;pointer-events:none;transform-origin:0 0}.atelier-flight .af-effort-slider:active{cursor:grabbing}.atelier-flight .af-effort-slider:active .af-effort-knob{transition:none!important}
+  .atelier-flight .af-stop{position:absolute;top:50%;width:3px;height:3px;background:#c9eaff;border-radius:50%;transform:translate(-50%,-50%);box-shadow:0 0 6px #91d9ff}
+  .atelier-flight .af-labels{display:grid;grid-template-columns:repeat(var(--af-count),minmax(0,1fr));direction:ltr}.atelier-flight .af-labels button{font-size:11px;min-width:0;min-height:26px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.atelier-flight .af-labels button[data-active]{color:var(--dsw-alias-label-primary);font-weight:650;background:var(--dsw-alias-bg-layer-2)}
+  .atelier-flight .af-memory{display:flex;align-items:center;justify-content:flex-end;gap:8px}.atelier-flight .af-memory button,.atelier-flight small{color:var(--dsw-alias-label-secondary);font-size:11px}.atelier-flight .af-memory button{padding:3px 5px}
+  .atelier-flight .af-effort-track::after{background:linear-gradient(90deg,#66dcff28,transparent) left center / var(--af-progress,0%) 100% no-repeat!important}.atelier-flight .af-effort-knob{scale:.9}.atelier-flight .af-labels button{font-size:12px;letter-spacing:-.15px}.atelier-flight .af-labels button[data-active]{box-shadow:inset 0 -2px var(--dsw-alias-brand-primary)}
+  @media(max-width:350px){.atelier-flight .af-effort-knob{scale:.72}.atelier-flight .af-labels button{font-size:11px}}
+  @media(forced-colors:active){.atelier-flight .af-stop{background:CanvasText}.atelier-flight .af-labels button[data-active]{outline:1px solid Highlight}}`;
   function Pane(p){
     const zh=useLanguage();let directory,child;
     try{directory=ctx.modelDirectories.directoryFor(p.sessionId);child=ctx.sessions.subagentAddress(p.sessionId);}catch{directory=null;}
-    if(!directory||child&&child.mode!=='continuable')return h('div',{role:'status'},zh?'当前会话暂不可切换模型':'Model selection unavailable for this session');
+    if(!directory||child&&child.mode!=='continuable')return null;
     return h(Flight,{...p,key:p.sessionId,directory,child:!!child,zh});
   }
   function Flight(p){
     const {directory:d,zh}=p,t=(cn,en)=>zh?cn:en;
     const subscribe=React.useCallback(fn=>d.store.subscribe(fn),[d]);
     const state=React.useSyncExternalStore(subscribe,()=>d.store.getSnapshot());
-    const v=effortView(state),[draft,setDraft]=React.useState(null),[failed,setFailed]=React.useState(false);
+    const v=effortView(state),[draft,setDraft]=React.useState(null);
     const mounted=React.useRef(false),writing=React.useRef(null),slider=React.useRef(null),drag=React.useRef(null);
     const [working,setWorking]=React.useState(false),[notice,setNotice]=React.useState('');
-    const [epoch,reset]=React.useReducer(n=>n+1,0);
     React.useLayoutEffect(()=>{
       mounted.current=true;
-      function invalidate(){drag.current=null;writing.current?.abort();writing.current=null;setWorking(false);setDraft(null);setFailed(false);setNotice('');reset();}
+      function invalidate(){drag.current=null;writing.current?.abort();writing.current=null;setWorking(false);setDraft(null);setNotice('');}
       const off=ctx.connection.generation.subscribe(invalidate);
       return()=>{mounted.current=false;writing.current?.abort();writing.current=null;off();};
     },[d]);
-    React.useEffect(()=>{let active=true;if(d.store.getSnapshot().status==='idle')d.load().catch(()=>{if(active)setFailed(true);});return()=>{active=false;};},[d,epoch,state.status]);
     React.useEffect(()=>{setNotice('');},[d,v.provider,v.model]);
     React.useLayoutEffect(()=>{drag.current=null;setDraft(null);},[v.key,d,p.locked]);
-    React.useLayoutEffect(()=>{if(v.state==='ready'&&!working)slider.current?.focus({preventScroll:true});},[v.state,working]);
-    const box=(...children)=>h('div',{className:'atelier-flight'},h('style',null,css),...children);
-    if(v.state==='error'||failed)return box(h('span',{role:'status'},t('模型目录读取或选择失败','Directory or selection failed')),h('button',{autoFocus:true,type:'button',disabled:p.locked,onClick:async()=>{try{await d.load();if(mounted.current)setFailed(false);}catch{if(mounted.current)p.reportFailure(t('无法读取目录','Could not load models'));}}},t('重试','Retry')));
+    const box=(...children)=>h('div',{className:'atelier-flight',role:'group','aria-label':title(zh),'data-ready':v.state==='ready'?'':undefined},h('style',null,css),...children);
+    // The root menu owns directory loading and retry, including after reconnect.
+    if(v.state==='error')return null;
     const remembered=v.provider?memory.read(v):null;
-    if(v.state!=='ready')return box(h('span',{role:'status'},v.state==='busy'?t('正在同步…','Syncing…'):v.state==='missing'?t('请先选择可用模型','Select an available model first'):t('该模型没有可选思考档位','No selectable reasoning levels')),v.state==='empty'&&h('small',null,`${v.provider} / ${v.model} · `,v.deepseek?t('由适配器提供可用档位。','Levels come from the adapter.'):t('pi-ai 渠道：设置 → 模型 → 对应渠道 → 补充思考档位。也可在模型选项中编辑「推理等级」。只声明上游支持的档位。','For pi-ai: Settings → Models → provider → Add reasoning levels. For single edits, expand the model in the provider editor. Declare only supported levels.')),remembered&&h('button',{type:'button',disabled:p.locked||working,onClick:forget,autoFocus:true},t('清除已不可用的记忆','Forget unavailable level')),notice&&h('small',{role:'status'},notice));
+    if(v.state!=='ready')return v.state==='empty'&&!v.deepseek?box(h('small',null,t('无档位 · 可在设置 → 模型中核对','No levels · Check Settings → Models')),remembered&&h('button',{role:'menuitem',type:'button',disabled:p.locked||working,onClick:forget},t('清除旧记忆','Forget previous level')),notice):null;
     const label=id=>v.levels.find(x=>x.id===id)?.name||id||t('提供商默认','Provider default');
     const selected=draft?.key===v.key?draft.id:v.currentId;
     const idx=v.levels.findIndex(x=>x.id===selected),last=v.levels.length-1;
@@ -200,7 +194,7 @@ export function installNativeEffort(ctx,React){
       }catch(e){if(mounted.current&&!operation.signal.aborted)p.reportFailure(e.message||t('思考强度更新失败','Reasoning selection failed'));}
       finally{if(writing.current===operation){writing.current=null;setWorking(false);}}
     }
-    const changed=idx>=0&&selected!==v.currentId,n=v.levels.length;
+    const n=v.levels.length;
     const hint=p.child?t('仅更改此子会话','Child session only'):t('应用时也会尝试保存为新会话默认值','Applying also tries to save the new-session default');
     function preview(i){setDraft({key:v.key,id:v.levels[i]?.id??v.currentId});setNotice('');}
     function choose(i){if(locked||!v.levels[i])return;setDraft(null);void apply(v.levels[i].id);}
@@ -208,7 +202,7 @@ export function installNativeEffort(ctx,React){
     function cancel(e){if(drag.current?.id===e.pointerId){drag.current=null;setDraft(null);}}
     function keys(e){
       if(e.nativeEvent.isComposing||locked||e.altKey||e.ctrlKey||e.metaKey)return;
-      const step={ArrowLeft:idx-1,ArrowDown:idx-1,ArrowRight:idx+1,ArrowUp:idx+1,Home:0,PageDown:0,End:last,PageUp:last};
+      const step={ArrowLeft:idx-1,ArrowRight:idx+1,Home:0,PageDown:0,End:last,PageUp:last};
       if(e.key==='Escape'){drag.current=null;setDraft(null);return;}
       if(!Object.hasOwn(step,e.key)&&!['Enter','r','Delete'].includes(e.key))return;
       e.preventDefault();e.stopPropagation();if(drag.current)return;
@@ -216,21 +210,16 @@ export function installNativeEffort(ctx,React){
       else if(!e.repeat){if(e.key==='Enter')choose(idx);else if(e.key==='r')recall();else if(remembered)forget();}
     }
     const ship=h('span',{className:'af-effort-knob','aria-hidden':true});
-    return box(h('header',{title:`${v.provider} / ${v.model}`},h('span',null,title(zh)),
-      h('output',{'aria-live':'polite'},idx<0&&h('span',{className:'af-park af-effort-slider','aria-hidden':true,style:{height:'17px',margin:0}},ship),changed?t('预览 · ','Preview · '):'',label(selected))),
-      h('div',{ref:slider,className:'af-effort-slider',role:'slider',tabIndex:0,'aria-disabled':!!locked,'aria-label':title(zh),'aria-valuetext':label(selected),'aria-valuemin':unknown?-1:0,'aria-valuemax':last,'aria-valuenow':idx,'aria-description':hint,'data-top':idx===last?'':undefined,style:{'--af-progress':flightCenter(idx,n)},
+    return box(h('div',{ref:slider,className:'af-effort-slider',role:'slider',tabIndex:0,title:hint,'aria-disabled':!!locked,'aria-label':title(zh),'aria-valuetext':label(selected),'aria-valuemin':unknown?-1:0,'aria-valuemax':last,'aria-valuenow':idx,'aria-description':hint,'data-top':idx===last?'':undefined,style:{'--af-progress':flightCenter(idx,n)},
         onKeyDown:keys,onPointerDown:e=>{if(locked||!e.isPrimary||e.button!==0||drag.current)return;e.currentTarget.focus();e.currentTarget.setPointerCapture(e.pointerId);drag.current={id:e.pointerId,key:v.key};preview(point(e));},
         onPointerMove:e=>{if(drag.current?.id===e.pointerId)preview(point(e));},onPointerCancel:cancel,onLostPointerCapture:cancel,
         onPointerUp:e=>{if(drag.current?.id!==e.pointerId)return;const i=flightRelease(drag.current,e,e.currentTarget.getBoundingClientRect(),v.key,n);drag.current=null;if(i<0)setDraft(null);else choose(i);}},
         h('div',{className:'af-effort-track','aria-hidden':true},v.levels.map((x,i)=>h('span',{key:x.id,className:'af-stop',style:{left:flightCenter(i,n)}}))),idx>=0&&ship),
-      h('div',{className:'af-labels',style:{'--af-count':n}},v.levels.map((x,i)=>h('button',{key:x.id,type:'button',disabled:locked,'aria-pressed':idx===i,title:label(x.id),onClick:()=>choose(i)},label(x.id)))),
-      h('footer',null,h('small',{title:hint},changed&&!drag.current?t('回车应用','Enter to apply'):p.child?t('仅子会话','Child only'):t('切档将尝试同步新会话默认值','Also tries to set the new-session default')),
-        remembered!==null&&h('details',null,h('summary',null,remembered?t('上次 · ','Last · ')+label(remembered):t('记忆不可用','Memory unavailable')),
-          canRecall&&remembered!==v.currentId&&h('button',{type:'button',disabled:locked,onClick:recall},t('恢复到预览 · R','Preview last · R')),
-          remembered&&!canRecall&&h('small',null,t('该档位已不可用','Level unavailable')),
-          h('button',{type:'button',disabled:locked,onClick:forget},remembered===undefined?t('重置损坏的本地记忆','Reset local memory'):t('清除此模型记忆 · Delete','Forget model · Delete')))),
+      h('div',{className:'af-labels',style:{'--af-count':n}},v.levels.map((x,i)=>h('button',{key:x.id,type:'button',role:'menuitemradio',disabled:locked,'aria-checked':x.id===v.currentId,'data-active':idx===i?'':undefined,title:`${label(x.id)} · ${hint}`,'aria-description':hint,onClick:()=>choose(i),onKeyDown:e=>{if(e.key==='Tab'){e.stopPropagation();return;}if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();e.stopPropagation();const next=e.key==='Home'?0:e.key==='End'?last:Math.max(0,Math.min(last,i+(e.key==='ArrowLeft'?-1:1)));preview(next);slider.current?.focus();}}},label(x.id)))),
+      remembered!==null&&remembered!==v.currentId&&h('div',{className:'af-memory'},
+        canRecall&&remembered!==v.currentId&&h('button',{type:'button',role:'menuitem',disabled:locked,onClick:recall},t('预览上次 · ','Preview last · ')+label(remembered)),
+        h('button',{type:'button',role:'menuitem',disabled:locked,onKeyDown:e=>{if(e.key==='Tab')e.stopPropagation();},onClick:forget},remembered===undefined?t('重置本地记忆','Reset memory'):t('清除记忆','Forget'))),
       notice&&h('small',{role:'status'},notice));
   }
-  ctx.slots.inject('conversation.input.model.options',()=>ctx.slots.register({name:'conversation.input.model.options',id:key,order:25},Entry));
-  ctx.slots.inject('conversation.input.model.pane',()=>ctx.slots.register({name:'conversation.input.model.pane',key},Pane));
+  ctx.slots.inject('conversation.input.model.options',()=>ctx.slots.register({name:'conversation.input.model.options',id:key,order:-25},Pane));
 }
