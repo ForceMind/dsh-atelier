@@ -111,16 +111,31 @@ export async function commitEffort(directory,expected,id,locked,{signal,timeout=
   });
 }
 
+export function flightStop(x,left,width,n){
+  if(![x,left,width].every(Number.isFinite)||width<=0||!Number.isInteger(n)||n<1)return -1;
+  return Math.min(n-1,Math.max(0,Math.floor((x-left)/width*n)));
+}
+export function flightCenter(index,n){return index<0||index>=n?null:`${(index+.5)*100/n}%`;}
+export function flightRelease(gesture,event,rect,key,n){
+  if(!gesture||gesture.id!==event.pointerId||gesture.key!==key||!Number.isFinite(event.clientY)||event.clientY<rect.top-10||event.clientY>rect.bottom+10||event.clientX<rect.left-12||event.clientX>rect.left+rect.width+12)return -1;
+  return flightStop(event.clientX,rect.left,rect.width,n);
+}
 export function installNativeEffort(ctx,React){
   const h=React.createElement,key='atelier-native-effort';
   const memory=flightMemory({getItem:k=>localStorage.getItem(k),setItem:(k,v)=>localStorage.setItem(k,v),removeItem:k=>localStorage.removeItem(k)});
   const useLanguage=()=>React.useSyncExternalStore(cb=>ctx.locale.subscribe(cb),()=>ctx.locale.getSnapshot().active).startsWith('zh');
-  const title=zh=>zh?'飞船 · 思考强度':'Reasoning · Flight';
+  const title=zh=>zh?'思考强度':'Reasoning effort';
   const css=`.atelier-effort-row,.atelier-flight button{background:transparent;color:var(--dsw-alias-label-primary);border:0;border-radius:6px;width:100%;font:inherit;cursor:pointer;padding:7px 10px}
   .atelier-effort-row{display:flex;justify-content:space-between;align-items:center}.atelier-effort-row:hover,.atelier-flight button:hover{background:var(--dsw-alias-bg-layer-2)}
-  .atelier-flight{display:grid;gap:8px;padding:10px;color:var(--dsw-alias-label-primary);font-size:13px;overflow-wrap:anywhere;min-width:0}.atelier-flight small{color:var(--dsw-alias-label-secondary);line-height:1.45}
-  .atelier-flight .af-effort-slider{position:relative;margin:12px 26px;isolation:isolate}.atelier-flight .af-effort-track{position:absolute;overflow:hidden}.atelier-flight .af-effort-knob{position:absolute;top:50%;pointer-events:none;scale:.65;transform-origin:0 0}.atelier-flight .af-effort-input{position:absolute;opacity:0;margin:0;z-index:2}
-  .atelier-flight button{background:var(--dsw-alias-bg-layer-2)}.atelier-flight button:disabled{opacity:.55;cursor:default}.atelier-flight [role=status]{line-height:1.4}`;
+  .atelier-flight{box-sizing:border-box;width:100%;max-width:320px;min-width:0;padding:7px 8px;color:var(--dsw-alias-label-primary);font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+  .atelier-flight small,.atelier-flight summary{color:var(--dsw-alias-label-secondary);font-size:11px}.atelier-flight summary{cursor:pointer}
+  .atelier-flight header,.atelier-flight footer{display:flex;gap:4px;justify-content:space-between;align-items:center;flex-wrap:wrap}.atelier-flight header{font-weight:600}.atelier-flight header output{font-weight:500;color:var(--dsw-alias-brand-primary)}
+  .atelier-flight .af-effort-slider{position:relative;isolation:isolate;cursor:grab;touch-action:pan-y;user-select:none;outline-offset:2px;border-radius:8px;margin-top:3px}.atelier-flight .af-effort-track{position:absolute;overflow:hidden;pointer-events:none}.atelier-flight .af-effort-knob{position:absolute;top:50%;pointer-events:none;scale:.65;transform-origin:0 0}.atelier-flight .af-effort-slider:active{cursor:grabbing}.atelier-flight .af-effort-slider:active .af-effort-knob{transition:none!important}
+  .atelier-flight .af-stop{position:absolute;top:50%;width:5px;height:5px;background:#d9efff;border-radius:50%;transform:translate(-50%,-50%);box-shadow:0 0 6px #91d9ff}
+  .atelier-flight .af-labels{display:grid;grid-template-columns:repeat(var(--af-count),minmax(0,1fr));align-items:stretch;direction:ltr}.atelier-flight .af-labels button{font-size:11px;letter-spacing:-.25px;min-width:0;min-height:28px;padding:2px 0;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.atelier-flight .af-labels button[aria-pressed=true]{color:var(--dsw-alias-brand-primary);font-weight:650;background:var(--dsw-alias-bg-layer-2)}
+  .atelier-flight button:disabled{opacity:.55;cursor:default}.atelier-flight :focus-visible{outline:2px solid var(--dsw-alias-brand-primary)}.atelier-flight footer{margin-top:4px;font-size:11px}.atelier-flight footer button{padding:2px 3px;width:auto;color:var(--dsw-alias-label-secondary)}.atelier-flight details{width:100%}.atelier-flight details button{margin:2px 0}.atelier-flight .af-park{position:relative;display:inline-block;vertical-align:middle;width:34px;height:17px}.atelier-flight .af-park .af-effort-knob{left:50%;scale:.32}
+  .atelier-flight .af-park.af-effort-slider{height:17px!important;cursor:default;pointer-events:none}.atelier-flight .af-park .af-effort-knob{left:50%!important}.atelier-flight header output{max-width:65%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.atelier-flight .af-effort-slider:not(.af-park){margin:5px 0 1px}.atelier-flight .af-effort-slider:focus-visible{outline-offset:0}
+  @media(forced-colors:active){.atelier-flight .af-stop{background:CanvasText}.atelier-flight .af-labels button[aria-pressed=true]{outline:1px solid Highlight}}`;
   function Entry(p){
     const label=title(useLanguage());
     return h(React.Fragment,null,h('style',null,css),h('button',{type:'button',className:'atelier-effort-row',role:'menuitem','data-model-menu-pane':key,disabled:p.locked,onClick:()=>p.openPane({key,title:label})},label,h('span',{'aria-hidden':true},'›')));
@@ -136,18 +151,19 @@ export function installNativeEffort(ctx,React){
     const subscribe=React.useCallback(fn=>d.store.subscribe(fn),[d]);
     const state=React.useSyncExternalStore(subscribe,()=>d.store.getSnapshot());
     const v=effortView(state),[draft,setDraft]=React.useState(null),[failed,setFailed]=React.useState(false);
-    const mounted=React.useRef(false),writing=React.useRef(null),slider=React.useRef(null);
+    const mounted=React.useRef(false),writing=React.useRef(null),slider=React.useRef(null),drag=React.useRef(null);
     const [working,setWorking]=React.useState(false),[notice,setNotice]=React.useState('');
     const [epoch,reset]=React.useReducer(n=>n+1,0);
     React.useLayoutEffect(()=>{
       mounted.current=true;
-      function invalidate(){writing.current?.abort();writing.current=null;setWorking(false);setDraft(null);setFailed(false);setNotice('');reset();}
+      function invalidate(){drag.current=null;writing.current?.abort();writing.current=null;setWorking(false);setDraft(null);setFailed(false);setNotice('');reset();}
       const off=ctx.connection.generation.subscribe(invalidate);
       return()=>{mounted.current=false;writing.current?.abort();writing.current=null;off();};
     },[d]);
     React.useEffect(()=>{let active=true;if(d.store.getSnapshot().status==='idle')d.load().catch(()=>{if(active)setFailed(true);});return()=>{active=false;};},[d,epoch,state.status]);
     React.useEffect(()=>{setNotice('');},[d,v.provider,v.model]);
-    React.useLayoutEffect(()=>{setDraft(null);},[v.key,d]);
+    React.useLayoutEffect(()=>{drag.current=null;setDraft(null);},[v.key,d,p.locked]);
+    React.useLayoutEffect(()=>{if(v.state==='ready'&&!working)slider.current?.focus({preventScroll:true});},[v.state,working]);
     const box=(...children)=>h('div',{className:'atelier-flight'},h('style',null,css),...children);
     if(v.state==='error'||failed)return box(h('span',{role:'status'},t('模型目录读取或选择失败','Directory or selection failed')),h('button',{autoFocus:true,type:'button',disabled:p.locked,onClick:async()=>{try{await d.load();if(mounted.current)setFailed(false);}catch{if(mounted.current)p.reportFailure(t('无法读取目录','Could not load models'));}}},t('重试','Retry')));
     const remembered=v.provider?memory.read(v):null;
@@ -157,7 +173,7 @@ export function installNativeEffort(ctx,React){
     const idx=v.levels.findIndex(x=>x.id===selected),last=v.levels.length-1;
     const unknown=!v.levels.some(x=>x.id===v.currentId);
     const canRecall=remembered&&v.levels.some(x=>x.id===remembered);
-    const disabled=working||p.locked||idx<0||selected===v.currentId;
+    const locked=working||p.locked;
     function recall(){
       if(p.locked||working||!canRecall||memory.read(v)!==remembered)return;
       setDraft({key:v.key,id:remembered});setNotice('');slider.current?.focus();
@@ -167,9 +183,8 @@ export function installNativeEffort(ctx,React){
       const ok=remembered===undefined?memory.clear():memory.update(v,null);
       setDraft(null);setNotice(ok?t('已清除记忆，当前档位不变。','Memory cleared. Selection unchanged.'):t('本地存储不可用','Local storage unavailable'));slider.current?.focus();
     }
-    const count=last+Number(unknown),position=count?(idx+Number(unknown))/count:0.5;
-    async function apply(){
-      if(disabled||writing.current||!mounted.current)return;
+    async function apply(selected){
+      if(locked||writing.current||!mounted.current||selected==null||selected===v.currentId)return;
       const generation=ctx.connection.generation.getSnapshot();if(!generation)return;
       const operation=new AbortController();writing.current=operation;setWorking(true);setNotice('');
       const current=()=>mounted.current&&!operation.signal.aborted&&writing.current===operation&&ctx.connection.generation.getSnapshot()===generation&&ctx.modelDirectories.directoryFor(p.sessionId)===d;
@@ -185,23 +200,36 @@ export function installNativeEffort(ctx,React){
       }catch(e){if(mounted.current&&!operation.signal.aborted)p.reportFailure(e.message||t('思考强度更新失败','Reasoning selection failed'));}
       finally{if(writing.current===operation){writing.current=null;setWorking(false);}}
     }
-    const changed=idx>=0&&selected!==v.currentId;
-    return box(h('strong',null,title(zh)),h('small',null,`${v.provider} / ${v.model}`),
-      h('div',null,t('当前：','Current: '),label(v.currentId),!v.explicit&&v.defaultId?t('（目录默认）',' (catalog default)'):null),
-      h('div',{className:'af-effort-slider','data-top':idx===last?'':undefined,style:{'--af-progress':`${position*100}%`}},
-        h('div',{className:'af-effort-track'}),
-        h('input',{ref:slider,type:'range',className:'af-effort-input',autoFocus:true,disabled:p.locked||working,min:unknown?-1:0,max:last,step:1,value:idx,'aria-label':title(zh),'aria-valuetext':label(selected),
-          onChange:e=>setDraft({key:v.key,id:v.levels[Number(e.currentTarget.value)]?.id??v.currentId}),
-          onKeyDown:e=>{if(e.nativeEvent.isComposing)return;if(e.key.startsWith('Arrow')||['Home','End','PageUp','PageDown'].includes(e.key))e.stopPropagation();if(e.key==='Enter'){e.preventDefault();e.stopPropagation();if(!e.repeat)void apply();}if(!e.repeat&&e.key==='r'&&!(e.altKey||e.ctrlKey||e.metaKey))recall();if(e.key==='Delete'&&!e.repeat&&remembered)forget();}}),
-        h('div',{className:'af-effort-knob','aria-hidden':true})),
-      h('div',{role:'status'},changed?t('预览：','Preview: ')+label(selected):t('方向键调整，回车应用','Arrows to adjust · Enter to apply')),
-      h('small',null,v.levels.map(x=>x.name||x.id).join(' · ')),
-      remembered&&h('small',null,t('上次：','Last: '),label(remembered),!canRecall?t('（已不可用）',' (unavailable)'):null),
-      canRecall&&remembered!==v.currentId&&h('button',{type:'button',disabled:p.locked||working,onClick:recall},t('恢复到预览 · R','Preview last · R')),
-      remembered!==null&&h('button',{type:'button',disabled:p.locked||working,onClick:forget},remembered===undefined?t('重置损坏的本地记忆','Reset local memory'):t('清除此模型记忆 · Delete','Forget model · Delete')),
-      notice&&h('small',{role:'status'},notice),
-      h('small',null,p.child?t('仅更改此子会话的后续请求。','Future requests in this child session only.'):t('下次请求生效。DSH 也会尝试保存为新会话默认值。','Applies next request. DSH also tries to save this as the default for new sessions.')),
-      h('button',{type:'button',disabled,onClick:apply},t('应用','Apply')));
+    const changed=idx>=0&&selected!==v.currentId,n=v.levels.length;
+    const hint=p.child?t('仅更改此子会话','Child session only'):t('应用时也会尝试保存为新会话默认值','Applying also tries to save the new-session default');
+    function preview(i){setDraft({key:v.key,id:v.levels[i]?.id??v.currentId});setNotice('');}
+    function choose(i){if(locked||!v.levels[i])return;setDraft(null);void apply(v.levels[i].id);}
+    function point(e){const rect=e.currentTarget.getBoundingClientRect();return flightStop(e.clientX,rect.left,rect.width,n);}
+    function cancel(e){if(drag.current?.id===e.pointerId){drag.current=null;setDraft(null);}}
+    function keys(e){
+      if(e.nativeEvent.isComposing||locked||e.altKey||e.ctrlKey||e.metaKey)return;
+      const step={ArrowLeft:idx-1,ArrowDown:idx-1,ArrowRight:idx+1,ArrowUp:idx+1,Home:0,PageDown:0,End:last,PageUp:last};
+      if(e.key==='Escape'){drag.current=null;setDraft(null);return;}
+      if(!Object.hasOwn(step,e.key)&&!['Enter','r','Delete'].includes(e.key))return;
+      e.preventDefault();e.stopPropagation();if(drag.current)return;
+      if(Object.hasOwn(step,e.key))preview(Math.max(0,Math.min(last,step[e.key])));
+      else if(!e.repeat){if(e.key==='Enter')choose(idx);else if(e.key==='r')recall();else if(remembered)forget();}
+    }
+    const ship=h('span',{className:'af-effort-knob','aria-hidden':true});
+    return box(h('header',{title:`${v.provider} / ${v.model}`},h('span',null,title(zh)),
+      h('output',{'aria-live':'polite'},idx<0&&h('span',{className:'af-park af-effort-slider','aria-hidden':true,style:{height:'17px',margin:0}},ship),changed?t('预览 · ','Preview · '):'',label(selected))),
+      h('div',{ref:slider,className:'af-effort-slider',role:'slider',tabIndex:0,'aria-disabled':!!locked,'aria-label':title(zh),'aria-valuetext':label(selected),'aria-valuemin':unknown?-1:0,'aria-valuemax':last,'aria-valuenow':idx,'aria-description':hint,'data-top':idx===last?'':undefined,style:{'--af-progress':flightCenter(idx,n)},
+        onKeyDown:keys,onPointerDown:e=>{if(locked||!e.isPrimary||e.button!==0||drag.current)return;e.currentTarget.focus();e.currentTarget.setPointerCapture(e.pointerId);drag.current={id:e.pointerId,key:v.key};preview(point(e));},
+        onPointerMove:e=>{if(drag.current?.id===e.pointerId)preview(point(e));},onPointerCancel:cancel,onLostPointerCapture:cancel,
+        onPointerUp:e=>{if(drag.current?.id!==e.pointerId)return;const i=flightRelease(drag.current,e,e.currentTarget.getBoundingClientRect(),v.key,n);drag.current=null;if(i<0)setDraft(null);else choose(i);}},
+        h('div',{className:'af-effort-track','aria-hidden':true},v.levels.map((x,i)=>h('span',{key:x.id,className:'af-stop',style:{left:flightCenter(i,n)}}))),idx>=0&&ship),
+      h('div',{className:'af-labels',style:{'--af-count':n}},v.levels.map((x,i)=>h('button',{key:x.id,type:'button',disabled:locked,'aria-pressed':idx===i,title:label(x.id),onClick:()=>choose(i)},label(x.id)))),
+      h('footer',null,h('small',{title:hint},changed&&!drag.current?t('回车应用','Enter to apply'):p.child?t('仅子会话','Child only'):t('切档将尝试同步新会话默认值','Also tries to set the new-session default')),
+        remembered!==null&&h('details',null,h('summary',null,remembered?t('上次 · ','Last · ')+label(remembered):t('记忆不可用','Memory unavailable')),
+          canRecall&&remembered!==v.currentId&&h('button',{type:'button',disabled:locked,onClick:recall},t('恢复到预览 · R','Preview last · R')),
+          remembered&&!canRecall&&h('small',null,t('该档位已不可用','Level unavailable')),
+          h('button',{type:'button',disabled:locked,onClick:forget},remembered===undefined?t('重置损坏的本地记忆','Reset local memory'):t('清除此模型记忆 · Delete','Forget model · Delete')))),
+      notice&&h('small',{role:'status'},notice));
   }
   ctx.slots.inject('conversation.input.model.options',()=>ctx.slots.register({name:'conversation.input.model.options',id:key,order:25},Entry));
   ctx.slots.inject('conversation.input.model.pane',()=>ctx.slots.register({name:'conversation.input.model.pane',key},Pane));

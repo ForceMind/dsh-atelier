@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {effortView,commitEffort,installNativeEffort,flightMemory} from './reasoning-appearance.mjs';
+import {effortView,commitEffort,installNativeEffort,flightMemory,flightCenter,flightRelease,flightStop} from './reasoning-appearance.mjs';
 import {createModelManager} from './model-manager.mjs';
 import {modelEffortDraft,modelEffortPreviewMatches} from './model-settings-ui.mjs';
 
@@ -8,6 +8,18 @@ function snapshot(provider='route-a',ids=['low','high'],defaultEffort='low'){
   const group=(id,efforts)=>({id,models:[{id:'shared',reasoning:{efforts:efforts.map(id=>({id,name:id})),defaultEffort}}]});
   return {status:'ready',pending:null,routable:true,current:{provider,model:'shared'},groups:[group('other',['xhigh']),group(provider,ids)]};
 }
+test('equal station centers match labels, with no invented stop for provider default',()=>{
+  assert.equal(flightCenter(-1,5),null);
+  assert.deepEqual([0,1,2,3,4].map(i=>flightCenter(i,5)),['10%','30%','50%','70%','90%']);
+  for(const n of [1,2,3,5,6,7])for(let i=0;i<n;i++)assert.equal(flightStop(13+224*parseFloat(flightCenter(i,n))/100,13,224,n),i);
+});
+test('release selects the final station only for the captured pointer on the same route',()=>{
+  const g={id:4,key:'route'},rect={left:5,width:220,top:5,bottom:49};
+  const release=(change={},gesture=g)=>flightRelease(gesture,{pointerId:4,clientX:222,clientY:28,...change},rect,'route',5);
+  assert.equal(release(),4);assert.equal(release({clientX:6}),0);
+  for(const event of [{pointerId:5},{clientX:300},{clientY:100},{clientX:NaN}])assert.equal(release(event),-1);
+  assert.equal(release({},null),-1);assert.equal(release({},{...g,key:'other'}),-1);
+});
 test('provider-local advertised capabilities only; no defaults borrowed from another route',()=>{
   const s=snapshot();const view=effortView(s);
   assert.deepEqual(view.levels.map(x=>x.id),['low','high']);assert.equal(view.currentId,'low');assert.equal(view.explicit,false);
