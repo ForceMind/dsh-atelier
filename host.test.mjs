@@ -195,7 +195,9 @@ test('Host reply source projection is separate from metric stats and publishes o
   const h=await setup(t),session=h.agents.get('alpha').session;
   const source=()=>h.ctx.sessionProjections.stateOf(session,'atelierReplySource');
   assert.deepEqual(source(),{messageId:null});
-  h.feed('alpha',{type:'assistant/message',data:{message:{id:'m1',content:[{type:'text',text:'reply'}]}}});
+  h.feed('alpha',{type:'assistant/message',data:{message:{id:'m1',role:'assistant',source:{kind:'model',provider:'fixture',model:'m'},content:[{type:'text',text:'reply'}]}}});
+  assert.deepEqual(source(),{messageId:'m1'});
+  h.feed('alpha',{type:'user/message',data:{role:'user',source:{kind:'runtime-context',form:'snapshot'}}});
   assert.deepEqual(source(),{messageId:'m1'});
   h.feed('alpha',{type:'user/message',data:{role:'user'}});assert.deepEqual(source(),{messageId:null});
   assert.equal((await h.operate({action:'status'},'alpha')).stats.responses,1);
@@ -277,7 +279,7 @@ test('explicit draft pair saves validate catalog and legacy saves preserve selec
   assert.deepEqual(reset.resolved,{provider:'draft',model:'gpt-6-luna'});
 });
 test('Host drafts use current dedicated route and never change normal conversation source',async t=>{
-  const h=await setup(t),agent=h.agents.get('alpha'),source={id:'m1',role:'assistant',source:{provider:'normal',model:'conversation'},content:[{type:'text',text:'reply'}]};
+  const h=await setup(t),agent=h.agents.get('alpha'),source={id:'m1',role:'assistant',source:{kind:'model',provider:'normal',model:'conversation'},content:[{type:'text',text:'reply'}]};
   agent.status='idle';agent.session.deriveMessages=()=>[source];const calls=[];
   h.ctx.llm.prepareCall=async(config,_signal,configure)=>({config:configure(config,{reasoning:{efforts:[{id:'low'}]}}),stream:async function*(options){calls.push(options);yield {type:'text-delta',text:'draft'};yield finish();}});
   const first=await h.operate({action:'reply-draft',sessionId:'alpha',sourceMessageId:'m1'});
@@ -285,7 +287,7 @@ test('Host drafts use current dedicated route and never change normal conversati
   h.ctx.llm.listModels=async provider=>[{provider,id:'chosen',name:'Chosen'}];
   await save(h,{replyDraftProvider:'draft',replyDraftModel:'chosen'});
   assert.equal((await h.operate({action:'reply-draft',sessionId:'alpha'})).model,'chosen');
-  assert.deepEqual(source.source,{provider:'normal',model:'conversation'});assert.equal(agent.status,'idle');
+  assert.deepEqual(source.source,{kind:'model',provider:'normal',model:'conversation'});assert.equal(agent.status,'idle');
   h.ctx.llm.listModels=async()=>[];
   assert.equal((await h.operate({action:'reply-options'})).resolved,null);
   await assert.rejects(h.operate({action:'reply-draft',sessionId:'alpha'}),/草稿模型不可用/);

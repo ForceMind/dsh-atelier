@@ -3,6 +3,14 @@
 import {createHash,randomUUID} from 'node:crypto';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const TTL=300_000, intents=new Set(['plan','accept','advance','remind','answer']);
+export const replyMetadata = message => message?.role==='system'||message?.role==='developer'||(
+ message?.role==='user'&&message.source?.kind&&message.source.kind!=='user'&&(
+  ['snapshot','catalog','instructions'].includes(message.source.form)||
+  ['runtime-context','model-selection'].includes(message.source.kind)&&[undefined,'notice'].includes(message.source.form)));
+function previousDialogue(rows,from=rows.length){
+  for(let i=from-1;i>=0;i--)if(!replyMetadata(rows[i]))return i;
+  return -1;
+}
 const string=(s,max)=>typeof s==='string'&&s.trim().length>0&&s.length<=max;
 const plainText=m=>Array.isArray(m?.content)&&m.content.length===1&&m.content[0]?.type==='text'&&string(m.content[0].text,2048)?m.content[0].text.trim():null;
 const human=m=>m?.role==='user'&&m.source?.kind==='user'&&m.source.form===undefined&&!m.interrupted;
@@ -58,7 +66,7 @@ export function createReplyFeedback({onSample=()=>{},now=Date.now,newId=randomUU
   function feedback(session,{sourceMessageId,offerId,event}){
     const s=sessions.get(session),o=s?.offer;
     if(!o||o.id!==offerId||o.sourceId!==sourceMessageId||o.inserted||!fresh(o)||!['inserted','dismissed'].includes(event))return false;
-    const last=session.deriveMessages().at(-1);
+    const rows=session.deriveMessages(),last=rows[previousDialogue(rows)];
     if(last?.id!==o.sourceId||!model(last))return false;
     remember(s.ignored,o.key,true,64);
     if(event==='inserted')o.inserted=true;else s.offer=null;
@@ -72,7 +80,7 @@ export function createReplyFeedback({onSample=()=>{},now=Date.now,newId=randomUU
     const observedSource=s.observedSource;s.observedSource=null;s.offer=null;
     if(!string(m.id,256))return;
     const text=plainText(m);if(!text)return;
-    const rows=session.deriveMessages(), tail=rows.at(-1), source=rows.at(-2);
+    const rows=session.deriveMessages(), index=previousDialogue(rows),tail=rows[index],source=rows[previousDialogue(rows,index)];
     if(tail?.id!==m.id||!human(tail)||plainText(tail)!==text||!model(source))return;
     if(!o){
       if(!observedSource||observedSource!==source.id)return;

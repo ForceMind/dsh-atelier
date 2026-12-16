@@ -102,3 +102,19 @@ test('style is scene-specific, excludes generated user IDs, and profile preferen
  const c=replyContext(rows,{excludeStyleIds:new Set(['generated']),styles:[{intent:'accept',brevity:'short',opener:'PRIVATE PROJECT',raw:'SECRET'},{intent:'plan',brevity:'medium',opener:'可以'}]});
  assert.deepEqual(c.style.local,[{intent:'plan',brevity:'short',opener:'就按这套'}]);assert.deepEqual(c.style.profile,[{intent:'accept',brevity:'short'},{intent:'plan',brevity:'medium',opener:'可以'}]);assert.ok(c.dialogue.some(row=>row.text==='通过。'));assert.doesNotMatch(JSON.stringify(c),/PRIVATE|SECRET|generated|edited/);assert.match(AUTO_DRAFT_PROMPT,/Silence is success/);
 });
+
+test('named acceptance and confirmation prefixes are allowed only at a delivered review point',()=>{
+ const s=sample('模型回读做好给我验收','模型回读已改好。','accept','模型回读','模型回读验收通过。');
+ assert.ok(s.read());assert.ok(s.read({text:'可以，通过。'}));
+ for(const text of ['其他任务通过。','模型回读通过，继续重写。','模型回读通过，同意部署。','我已测试，模型回读通过。'])assert.equal(s.read({text}),null,text);
+ for(const report of ['模型回读尚未完成，测试通过。','模型回读已改好，请确认授权。','模型回读已改好，仍在开发中。'])assert.equal(sample(s.raw.userQuote,report,'accept','模型回读',s.raw.text).read(),null,report);
+ const long='需求'.repeat(2100)+'模型回读做好给我验收，但现在改为最后统一验收';
+ assert.equal(sample(long,'模型回读已改好，请验收。','accept','模型回读',s.raw.text).read({userQuote:s.raw.userQuote}),null);
+});
+
+test('a short exact missing-item quote can be bound to its complete request clause, not another clause',()=>{
+ const s=sample('修复后请一并给我复现步骤','修复已完成。','remind','复现步骤','请把复现步骤也补上。');
+ assert.ok(s.read({userQuote:'复现步骤'}));assert.ok(s.read({text:'麻烦再补充一下复现步骤。'}));
+ assert.equal(s.read({text:'请把复现步骤也补上，再提交订单。'}),null);
+ for(const u of ['请修复按钮。复现步骤有误。','不要给我复现步骤','取消这项任务，请给我复现步骤'])assert.equal(sample(u,'修复已完成。','remind','复现步骤',s.raw.text).read({userQuote:'复现步骤'}),null,u);
+});

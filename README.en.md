@@ -20,7 +20,7 @@
 
 ## 1.8.0 development branch (DSH 0.3.0-rc.2 only, unreleased)
 
-The flight track sits under the native reasoning row without a second menu entry. Click or release a drag to select; use Left/Right to preview and Enter to confirm. The track remembers confirmed choices per provider and model in browser-local storage. Returning to a model, reconnecting and forgetting a choice never select a level automatically.
+The flight track sits above a single row with native model and effort controls. Hover for level names, click or release a drag to select, or use Left/Right to preview and Enter to confirm. The track remembers confirmed choices per provider and model in browser-local storage. Returning to a model, reconnecting and forgetting a choice never select a level automatically.
 
 The model menu offers a native reasoning slider for levels advertised by the selected route. In supported pi-ai provider cards, preview explicit API mappings for selected models with missing levels before applying them. This does not probe upstream capabilities or copy settings between providers. In ordinary sessions DSH also tries to save a selected effort as the default for future sessions.
 

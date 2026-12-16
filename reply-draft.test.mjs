@@ -77,3 +77,52 @@ test('resolver failures and source changes during route resolution dispatch no r
 });
 
 test('low reasoning chunks are omitted, not mistaken for draft or an off failure',async()=>{const f=fixture({chunks:[{type:'reasoning-delta',text:'PRIVATE_THOUGHT'},{type:'block-end',block:{type:'reasoning',text:'PRIVATE_THOUGHT'}},{type:'text-delta',text:'请先说明方案。'},{type:'finish',reason:{kind:'stop'}}]});const result=await f.service.generate('s');assert.equal(result.text,'请先说明方案。');assert.equal(result.reasoningEffort,'low');assert.ok(!JSON.stringify(result).includes('PRIVATE_THOUGHT'));});
+
+const reviewUser={...user,content:[{type:'text',text:'模型回读做好给我验收'}]};
+const delivery={...message,content:[{type:'text',text:'模型回读已完成，请验收。'}]};
+const approval={kind:'candidate',intent:'accept',target:'模型回读',userId:1,userQuote:reviewUser.content[0].text,assistantId:2,assistantQuote:delivery.content[0].text,text:'模型回读验收通过。'};
+const automatic={automatic:true,sourceMessageId:delivery.id};
+const streamText=text=>[{type:'text-delta',index:0,text},{type:'block-end',index:0,block:{type:'text',text}},{type:'finish',reason:{kind:'stop'}}];
+const noOffer=reason=>({kind:'none',reason,sourceMessageId:delivery.id,reasoningEffort:'low',sent:false});
+
+test('Host projection and source agree on DSH metadata; only genuine dialogue enters the auto request',async()=>{
+ const metadata=[
+  {role:'system',source:{kind:'system-prompt'}},{role:'developer',source:{kind:'tools'}},
+  {role:'user',source:{kind:'model-selection',form:'notice'}},{role:'user',source:{kind:'runtime-context',form:'snapshot'}},
+ ].map((m,i)=>({...m,id:'notice'+i,content:[{type:'text',text:'PRIVATE_NOTICE'}]}));
+ const history=[reviewUser,metadata[0],delivery,...metadata.slice(1)];
+ let state=initReplySource();for(const m of history)state=foldReplySource(state,{type:m.role+'/message',data:m.role==='user'?m:{message:m}});
+ assert.equal(state.messageId,delivery.id);assert.equal(replySource(history).id,delivery.id);
+ for(const kind of ['max-tokens','aborted','interrupted','error'])assert.equal(foldReplySource(state,{type:'turn/end',data:{reason:{kind}}}).messageId,null);
+ for(const after of [user,{...user,source:{kind:'unknown'}},{...user,source:{kind:'agent',form:'relay'}},{...user,source:{kind:'user',form:'recall'}}]){
+  assert.throws(()=>replySource([...history,after]));assert.equal(foldReplySource(state,{type:'user/message',data:after}).messageId,null);
+ }
+ const f=fixture({chunks:streamText(JSON.stringify({...approval,assistantId:3}))});f.agent.session.deriveMessages=()=>history;
+ const result=await f.service.generate('s',automatic);assert.equal(result.kind,'candidate');assert.equal(result.text,approval.text);assert.equal(result.sent,false);
+ assert.doesNotMatch(JSON.stringify(f.options().messages),/PRIVATE_NOTICE/);assert.equal(f.calls(),1);
+});
+
+test('no-context and disabled never invoke the LLM or use a previous request as evidence',async()=>{
+ const f=fixture(),oversize={type:'text',text:'x'.repeat(22001)};
+ for(const [i,history] of [[delivery],[reviewUser,{...delivery,content:[oversize]}],[reviewUser,{...user,id:'u2',content:[oversize]},delivery],[reviewUser,{...user,id:'u2',content:[{type:'image'}]},delivery],[{...reviewUser,id:null},delivery]].entries()){
+  f.agent.session.deriveMessages=()=>history;assert.deepEqual(await f.service.generate('s'+i,automatic),noOffer('no-context'));
+ }
+ assert.equal(f.calls(),0);
+ const disabled=createReplyDraftService({getAgent:()=>f.agent,getLlm:()=>assert.fail('disabled'),autoEnabled:()=>false});
+ assert.deepEqual(await disabled.generate('s',automatic),noOffer('disabled'));
+});
+
+test('no-output reasons distinguish explicit abstention, bad schema and filtered evidence without quoting the model',async()=>{
+ for(const [text,reason] of [['{"kind":"none"}','abstained'],['','invalid'],['NOT JSON','invalid'],['{"kind":"none","text":"PRIVATE"}','invalid'],[JSON.stringify({...approval,userQuote:'PRIVATE'}),'filtered'],[JSON.stringify({...approval,text:'同意部署。'}),'filtered']]){
+  const f=fixture({chunks:streamText(text)});f.agent.session.deriveMessages=()=>[reviewUser,delivery];
+  assert.deepEqual(await f.service.generate('s',automatic),noOffer(reason));assert.equal(f.calls(),1);
+ }
+});
+
+test('a dismissed offer from a new assistant source is duplicate, not another candidate',async()=>{
+ const f=fixture({chunks:streamText(JSON.stringify(approval))});f.agent.session.deriveMessages=()=>[reviewUser,delivery];
+ const first=await f.service.generate('s',automatic);assert.equal(first.kind,'candidate');
+ assert.equal(f.service.feedback('s',{offerId:first.offerId,sourceMessageId:first.sourceMessageId,event:'dismissed'}),true);
+ f.agent.session.deriveMessages=()=>[reviewUser,{...delivery,id:'m2'}];
+ assert.deepEqual(await f.service.generate('s',{automatic:true,sourceMessageId:'m2'}),{...noOffer('duplicate'),sourceMessageId:'m2'});
+});

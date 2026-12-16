@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {effortView,commitEffort,installNativeEffort,flightMemory,flightCenter,flightRelease,flightStop} from './reasoning-appearance.mjs';
+import {effortView,commitEffort,installNativeEffort,flightMemory,flightCenter,flightRelease,flightStop,flightMenuCSS} from './reasoning-appearance.mjs';
 import {createModelManager} from './model-manager.mjs';
 import {modelEffortDraft,modelEffortPreviewMatches} from './model-settings-ui.mjs';
 
@@ -77,6 +77,21 @@ test('device memory is route-specific, explicit, bounded, removable and never se
 test('one inline root contribution without a duplicate effort pane or replacement selector',()=>{
   const rows=[];installNativeEffort({slots:{inject:(_,fn)=>fn(),register:opts=>rows.push(opts)}},{createElement(){throw Error('unexpected render');}});
   assert.deepEqual(rows,[{name:'conversation.input.model.options',id:'atelier-native-effort',order:-25}]);
+});
+
+test('root-only layout places the track over a shared row without hiding either native control',()=>{
+  const css=flightMenuCSS();
+  assert.ok(css.includes('[data-model-menu][role="menu"]'));
+  assert.ok(css.includes('[data-provider-id][data-model-id]'));
+  assert.ok(css.includes('.atelier-flight[data-ready]'));
+  assert.ok(css.includes('[data-slot="conversation.input.model.options"] .atelier-flight[data-ready]'));
+  assert.ok(css.includes('button[data-model-menu-pane]{grid-column:1/-1'));
+  assert.ok(!css.includes('>.atelier-flight'));
+  assert.doesNotMatch(css,/:has\([^)]*:has\(/);
+  assert.match(css,/\.atelier-flight\{grid-row:1/);
+  assert.match(css,/\{grid-row:2;height:38px/);
+  assert.match(css,/grid-column:2/);
+  assert.doesNotMatch(css,/button[^{}>]*\{display:none/);
 });
 
 test('empty provider → guarded bulk edit → catalog refresh → explicit choice → route-local recall',async()=>{

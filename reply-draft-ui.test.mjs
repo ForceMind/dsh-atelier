@@ -1,11 +1,65 @@
-import test from'node:test';import assert from'node:assert/strict';import{generateReplyDraft,acceptReplyDraft,replyDraftTab,scheduleReplyDraft,observeReplyDraftEditor,installReplyDraft,loadReplyOptions,replySuggestionStyles,restoreReplyCandidate,dismissReplyDraft,applyReplyDraftOutcome,requestReplyStyle}from'./reply-draft-ui.mjs';
+import test from'node:test';import assert from'node:assert/strict';import{generateReplyDraft,acceptReplyDraft,replyDraftTab,scheduleReplyDraft,replyIdleDependencies,observeReplyDraftEditor,observeReplyComposer,replyDraftStatus,installReplyDraft,loadReplyOptions,replySuggestionStyles,restoreReplyCandidate,dismissReplyDraft,applyReplyDraftOutcome,requestReplyStyle}from'./reply-draft-ui.mjs';
 function fixture(){const inserts=[],calls=[];const state={sessionId:'s1',sourceMessageId:'a1',epoch:1,touch:0,editable:true,composing:false,editor:{},input:{draft:'',attachmentIds:[],draftRev:2,phase:'plain',occurrences:[]},session:{openState:'open',running:false,removed:false,pendingSubmissions:[]},actions:{captureInsertion:()=>({start:0,end:0,draftRev:2}),insertText:(...args)=>{inserts.push(args);return true;}}};let resolve;const call=(...args)=>{calls.push(args);return new Promise(r=>{resolve=r;});};return{state,inserts,calls,start:()=>generateReplyDraft({read:()=>({...state}),call}),finish:()=>resolve({text:'先列出步骤。',sourceMessageId:'a1',reasoningEffort:'low'})};}
 test('candidate inserts nothing until explicit acceptance',async()=>{const f=fixture(),promise=f.start();f.finish();const candidate=await promise;assert.deepEqual(f.calls,[['reply-draft',{sessionId:'s1',sourceMessageId:'a1',automatic:false}]]);assert.equal(f.inserts.length,0);assert.equal(acceptReplyDraft(candidate,f.state),true);assert.equal(f.inserts.length,1);});
 test('typing, attachment churn, IME, session or source change discard late results',async()=>{for(const mutate of[f=>{f.state.input={...f.state.input,draft:'mine',draftRev:3};},f=>{f.state.input={...f.state.input,draftRev:4};},f=>{f.state.input={...f.state.input,attachmentIds:[]};},f=>{f.state.composing=true;},f=>{f.state.touch++;},f=>{f.state.sourceMessageId='a2';},f=>{f.state.sessionId='s2';},f=>{f.state.epoch++;}]){const f=fixture(),p=f.start();mutate(f);f.finish();assert.equal(await p,null);assert.equal(f.inserts.length,0);}});
 test('candidate expires before acceptance and final CAS still decides',async()=>{const f=fixture(),p=f.start();f.finish();const candidate=await p;f.state.touch++;assert.equal(acceptReplyDraft(candidate,f.state),false);assert.equal(f.inserts.length,0);});
 test('nonempty, running, composition or missing source cause no request',async()=>{for(const mutate of[f=>{f.state.input.draft=' ';},f=>{f.state.input.attachmentIds=['x'];},f=>{f.state.input.occurrences=[{}];},f=>{f.state.session.running=true;},f=>{f.state.composing=true;},f=>{f.state.sourceMessageId=null;}]){const f=fixture();mutate(f);assert.equal(await f.start(),null);assert.equal(f.calls.length,0);}});
 test('only unmodified nonrepeating Tab accepts candidate',()=>{assert.equal(replyDraftTab({key:'Tab'}),true);for(const patch of[{shiftKey:true},{ctrlKey:true},{metaKey:true},{altKey:true},{repeat:true},{isComposing:true},{key:'Enter'},{key:'a'}])assert.equal(replyDraftTab({key:'Tab',...patch}),false);});
-test('idle timer supports 0,5,60 and cancellation; automatic once per source',()=>{for(const delaySeconds of[0,5,60]){let callback,ms,runs=0,cleared=false;const args={ready:true,auto:true,delaySeconds,sourceMessageId:'a1',attempted:new Set(),run:()=>{runs++;},set:(fn,delay)=>{callback=fn;ms=delay;return 7;},clear:id=>{assert.equal(id,7);cleared=true;}};const cancel=scheduleReplyDraft(args);assert.equal(ms,delaySeconds*1000);callback();callback();assert.equal(runs,1);scheduleReplyDraft({...args,set:()=>{throw Error('duplicate timer');}});cancel();assert.equal(cleared,true);}for(const patch of[{auto:false},{ready:false},{sourceMessageId:null},{delaySeconds:-1},{delaySeconds:61}])scheduleReplyDraft({ready:true,auto:true,sourceMessageId:'a1',delaySeconds:5,attempted:new Set(),...patch,set:()=>{throw Error('must not schedule');}});});
+test('idle timer supports 0,5,60 and cancellation; automatic once per source',()=>{for(const delaySeconds of[0,5,60]){let callback,ms,runs=0,cleared=false;const args={ready:true,auto:true,delaySeconds,sourceMessageId:'a1',attempted:new Set(),run:claim=>{assert.ok(claim({sourceMessageId:'a1'}));runs++;},set:(fn,delay)=>{callback=fn;ms=delay;return 7;},clear:id=>{assert.equal(id,7);cleared=true;}};const cancel=scheduleReplyDraft(args);assert.equal(ms,delaySeconds*1000);callback();callback();assert.equal(runs,1);scheduleReplyDraft({...args,set:()=>{throw Error('duplicate timer');}});cancel();assert.equal(cleared,true);}for(const patch of[{auto:false},{ready:false},{sourceMessageId:null},{delaySeconds:-1},{delaySeconds:61}])scheduleReplyDraft({ready:true,auto:true,sourceMessageId:'a1',delaySeconds:5,attempted:new Set(),...patch,set:()=>{throw Error('must not schedule');}});});
+test('unrelated snapshots cannot postpone a five-second idle wake; eligibility and edits reset it',()=>{
+ const {state}=fixture();const initial=replyIdleDependencies(state,true,5);
+ const unchanged=next=>initial.every((value,i)=>Object.is(value,next[i]));
+ for(let tick=0;tick<10;tick++){
+  const updated={...state,session:{...state.session,loadingOlder:tick%2===0},input:{...state.input,occurrences:[]}};
+  assert.ok(unchanged(replyIdleDependencies(updated,true,5)));
+ }
+ for(const patch of [{touch:1},{sourceMessageId:'a2'},{input:{...state.input,draftRev:3}},{editor:{}},{actions:{}}])assert.ok(!unchanged(replyIdleDependencies({...state,...patch},true,5)));
+ assert.ok(!unchanged(replyIdleDependencies(state,false,5)));assert.ok(!unchanged(replyIdleDependencies(state,true,6)));
+});
+test('waking during revision drift, IME, source changes or unmount does not spend the attempt; even a failed RPC spends it',async()=>{
+ const {state}=fixture(),attempted=new Set();let wake,flight,calls=0;
+ const schedule=()=>scheduleReplyDraft({ready:true,auto:true,delaySeconds:5,sourceMessageId:'a1',attempted,set:fn=>{wake=fn;},clear:()=>{},
+  run:claim=>{flight=generateReplyDraft({read:()=>({...state}),automatic:true,claim,call:async()=>{calls++;throw Error('offline');}});}});
+ const cancel=schedule();cancel();wake();assert.equal(flight,undefined);
+ for(const patch of [{input:{...state.input,draftRev:1}},{composing:true},{sourceMessageId:'a2'},{session:{...state.session,subagent:{}}},{input:{...state.input,queue:[{}]}}]){
+  const saved={...state};schedule();Object.assign(state,patch);wake();assert.equal(await flight,null);assert.equal(attempted.size,0);Object.assign(state,saved);
+ }
+ schedule();wake();await assert.rejects(flight,/offline/);assert.equal(attempted.has('a1'),true);wake();assert.equal(calls,1);
+});
+test('a late insertion span recovers without a snapshot update or a duplicate call',async()=>{
+  const {state}=fixture(),attempted=new Set(),queue=[];let spanReady=false,calls=0,result;
+  state.actions.captureInsertion=()=>spanReady?{start:0,end:0,draftRev:2}:null;
+  const cancel=scheduleReplyDraft({ready:true,auto:true,delaySeconds:5,sourceMessageId:'a1',attempted,
+    set:(fn,delay)=>{queue.push({fn,delay});return queue.length;},clear:()=>{},
+    run:claim=>{result=generateReplyDraft({read:()=>state,automatic:true,claim,call:async()=>{calls++;return {kind:'none',reason:'abstained',sourceMessageId:'a1',sent:false,reasoningEffort:'low'};}});}});
+  assert.equal(queue[0].delay,5000);queue.shift().fn();await result;assert.equal(calls,0);assert.equal(attempted.size,0);
+  spanReady=true;queue.shift().fn();assert.equal((await result).reason,'abstained');assert.equal(calls,1);assert.equal(queue.length,0);cancel();
+});
+test('an absent editor can arrive or be replaced without leaking IME or key listeners',()=>{
+ class Editor extends EventTarget{isConnected=true;isContentEditable=true;hasAttribute(){return false;}}
+ let editor=null,sync,keys=0,replacements=0;
+ const card={contains:node=>node===editor,querySelector:()=>editor};
+ class Observer{constructor(fn){this.fn=fn;}observe(node){if(node===card)sync=this.fn;}disconnect(){}}
+ const watch=observeReplyComposer(card,replaced=>{if(replaced)replacements++;},()=>keys++,Observer);
+ assert.equal(watch.read(),undefined);const first=editor=new Editor();sync();sync();assert.equal(replacements,1);
+ first.dispatchEvent(new Event('compositionstart'));assert.ok(watch.read().composing);
+ editor=new Editor();sync();assert.equal(watch.read().editor,editor);assert.equal(watch.read().composing,false);
+ first.dispatchEvent(new Event('keydown'));editor.dispatchEvent(new Event('keydown'));assert.equal(keys,1);
+ watch.dispose();sync();editor.dispatchEvent(new Event('keydown'));assert.equal(keys,1);assert.equal(watch.read(),undefined);
+});
+test('settings only report allowlisted outcomes for this session and source; automatic none stays silent',async()=>{
+ const {state}=fixture(),t=(_cn,en)=>en;
+ for(const reason of ['no-context','abstained','invalid','filtered','duplicate','disabled','secret text',undefined]){
+  const result=await generateReplyDraft({read:()=>state,automatic:true,call:async()=>({kind:'none',sourceMessageId:'a1',sent:false,reasoningEffort:'low',reason})});
+  applyReplyDraftOutcome(result,true,assert.fail,assert.fail);
+  const last={sessionId:'s1',sourceMessageId:'a1',automatic:true,key:result.reason};
+  assert.equal(result.reason,!reason||reason==='secret text'?'none':reason);
+  assert.match(replyDraftStatus(last,state,t),/^Last automatic attempt:/);assert.doesNotMatch(replyDraftStatus(last,state,t),/secret text/);
+  assert.equal(replyDraftStatus(last,{...state,sourceMessageId:'other'},t),'');assert.equal(replyDraftStatus(last,{...state,sessionId:'other'},t),'');
+ }
+ assert.match(replyDraftStatus({...state,key:'already-attempted',automatic:true},state,t),/retry manually/);
+ assert.match(replyDraftStatus(null,{sourceMessageId:undefined},t),/sync/);assert.match(replyDraftStatus(null,{sourceMessageId:null},t),/completed/);
+});
 test('read-only IME observation tracks input and detaches',()=>{class Editor extends EventTarget{isConnected=true;isContentEditable=true;hasAttribute(){return false;}}const editor=new Editor();let now=0;const watch=observeReplyDraftEditor(editor,()=>{},{Observer:null,now:()=>now});editor.dispatchEvent(new Event('compositionstart'));assert.equal(watch.read().composing,true);editor.dispatchEvent(new Event('compositionend'));now=20;assert.equal(watch.read().composing,false);assert.equal(watch.read().touch,2);watch.dispose();editor.dispatchEvent(new Event('input'));assert.equal(watch.read().touch,2);});
 test('register toolbar and ghost in official slots without generation on install',()=>{const registered=[];const dispose=installReplyDraft({slots:{inject:(_key,fn)=>{fn();return()=>{};},register:(entry)=>{registered.push(entry);return()=>{};}}},{createElement:()=>{}},()=>{throw Error('no mount generation');});assert.deepEqual(registered.map(r=>r.name),['conversation.input.left','conversation.input.overlay']);dispose();});
 

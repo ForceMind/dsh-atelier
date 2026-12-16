@@ -27,6 +27,11 @@ test('only acknowledged insertion followed by an adjacent committed human send i
   const copy=f.ledger.excludeIds(f.session);copy.clear();assert.ok(f.ledger.excludeIds(f.session).has('u1'));
 });
 
+test('the feedback path uses the same metadata boundary as automatic generation',()=>{
+  const f=fixture();f.rows.push({role:'user',source:{kind:'runtime-context',form:'snapshot'}});
+  assert.equal(f.feedback('inserted'),true);f.commit();assert.equal(f.samples.length,1);
+  const g=fixture();g.rows.push({role:'user',source:{kind:'agent',form:'relay'}});assert.equal(g.feedback('inserted'),false);
+});
 test('source role, exact tail, committed content and session identity are all checked',()=>{
   for(const invalid of ['foreign-session','wrong-id','model-not-source','intervening-assistant','intervening-user','stale-tail','injected-user','forged-body','rich-content','not-appended']){
     const f=fixture();
