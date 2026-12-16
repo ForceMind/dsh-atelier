@@ -3,6 +3,15 @@ import assert from 'node:assert/strict';
 import {replyContext,readAutoCandidate,AUTO_DRAFT_PROMPT} from './reply-draft-context.mjs';
 const msg=(role,text,id)=>({id,role,source:{kind:role==='user'?'user':'model'},content:[{type:'text',text}]});
 function sample(user,reply,intent,target,text){const c=replyContext([msg('user',user,'u'),msg('assistant',reply,'a')]);const raw={kind:'candidate',intent,target,text,userId:1,userQuote:user,assistantId:2,assistantQuote:reply};return {c,raw,read:overrides=>readAutoCandidate(c,JSON.stringify({...raw,...overrides}))};}
+test('an observation is not acceptance; a future promise is not a prior decision',()=>{
+ const review=sample('自动回复做好给我验收','自动回复已修复，请验收。回复结束后请保持输入框为空，观察自动回复是否出现。','accept','自动回复','这项通过。');
+ assert.equal(review.read(),null);
+ assert.equal(review.read({text:'可以，通过。'}),null);
+ assert.equal(sample('我会按你说的观察自动回复是否出现。','自动回复是否出现？','answer','自动回复','我会按你说的观察自动回复是否出现。').read(),null);
+ const plan=sample('设计回复方案，我会测试自动回复。','回复方案已整理，是否按这个方案实施？','plan','回复方案','就按这个方案做，我会测试自动回复。');
+ assert.equal(plan.read(),null);assert.ok(plan.read({text:'就按这个方案做。'}));
+ assert.ok(sample('修好后请给我复现步骤','修好后请看看是否仍然有问题。','remind','复现步骤','请补上复现步骤。').read());
+});
 test('same report: accept at step review, abstain at final-only review (Chinese and English)',()=>{
  for(const [step,final,reply,target,words] of [
  ['这项回读做好给我验收','整套做好，最后统一验收','模型回读已完成，请确认。','模型回读','这项通过。'],

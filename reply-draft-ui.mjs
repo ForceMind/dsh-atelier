@@ -4,6 +4,7 @@ export function replyDraftSessionReady(session){return !!session&&session.openSt
 export function replyDraftReady(state){return !!state.sessionId&&!!state.sourceMessageId&&replyDraftInputEmpty(state.input)&&replyDraftSessionReady(state.session)&&state.editable&&!state.composing&&typeof state.actions?.captureInsertion==='function'&&typeof state.actions?.insertText==='function';}
 export function replyDraftCanApply(before,after){return replyDraftReady(after)&&before.sessionId===after.sessionId&&before.sourceMessageId===after.sourceMessageId&&before.actions===after.actions&&before.editor===after.editor&&before.touch===after.touch&&before.epoch===after.epoch&&before.input.draftRev===after.input.draftRev&&before.input.attachmentIds===after.input.attachmentIds;}
 const replyNoneReasons={
+ echo:['已略过复述或空泛承诺','Skipped a restatement or deferred promise'],observation:['需要你实际观察后反馈','Waiting for your own observation'],
  'no-context':['可用上下文不足','Not enough context'],abstained:['模型未建议回复','No suggestion from the model'],
  invalid:['建议格式不符合要求','Invalid suggestion format'],filtered:['未通过建议检查','Suggestion filtered out'],
  duplicate:['已略过重复建议','Duplicate suggestion skipped'],disabled:['自动生成已关闭','Automatic suggestions are off'],
@@ -20,6 +21,8 @@ export async function generateReplyDraft({read,call,automatic=false,claim}){
   if(result.sent!==false||result.text!=null)throw Error('Invalid abstention response');
   return {kind:'none',reason:typeof result.reason==='string'&&Object.hasOwn(replyNoneReasons,result.reason)?result.reason:'none'};
  }
+ // A manual or legacy text-only result is not an automatic, evidence-checked offer.
+ if(automatic&&(result.kind!=='candidate'||result.sent!==false||typeof result.offerId!=='string'||!result.offerId.trim()||!['plan','accept','advance','remind','answer'].includes(result.intent)))return {kind:'none',reason:'invalid'};
  if(typeof result.text!=='string'||!result.text.trim())throw Error('Invalid reply draft response');
  return {before,span,result};
 }
@@ -201,7 +204,12 @@ export function installReplyDraft(ctx,React,call){
    const record=key=>setLast({sessionId:before.sessionId,sourceMessageId:before.sourceMessageId,automatic,key});
    let requested=false;
    try{
-    const result=await generateReplyDraft({read,automatic,claim,call:(...args)=>{requested=true;setBusy(true);drop();setMessage('');return call(...args);}});
+    const result=await generateReplyDraft({read,automatic,claim,call:(...args)=>{
+     // A manual generation supersedes this reply's still-pending idle attempt.
+     // In particular, don't pay again just because the manual draft was filtered.
+     if(!automatic)attempted.current.add(before.sourceMessageId);
+     requested=true;setBusy(true);drop();setMessage('');return call(...args);
+    }});
     if(!current())return;
     if(!requested){if(automatic)record('preparing');else setMessage(t('输入状态已变化，请重试。','Input changed. Please retry.'));return;}
     record(!result?'discarded':result.kind==='none'?result.reason:'candidate');

@@ -843,6 +843,7 @@ window.__ModuleLoader__.load({
     function replyDraftReady(state){return !!state.sessionId&&!!state.sourceMessageId&&replyDraftInputEmpty(state.input)&&replyDraftSessionReady(state.session)&&state.editable&&!state.composing&&typeof state.actions?.captureInsertion==='function'&&typeof state.actions?.insertText==='function';}
     function replyDraftCanApply(before,after){return replyDraftReady(after)&&before.sessionId===after.sessionId&&before.sourceMessageId===after.sourceMessageId&&before.actions===after.actions&&before.editor===after.editor&&before.touch===after.touch&&before.epoch===after.epoch&&before.input.draftRev===after.input.draftRev&&before.input.attachmentIds===after.input.attachmentIds;}
     const replyNoneReasons={
+     echo:['已略过复述或空泛承诺','Skipped a restatement or deferred promise'],observation:['需要你实际观察后反馈','Waiting for your own observation'],
      'no-context':['可用上下文不足','Not enough context'],abstained:['模型未建议回复','No suggestion from the model'],
      invalid:['建议格式不符合要求','Invalid suggestion format'],filtered:['未通过建议检查','Suggestion filtered out'],
      duplicate:['已略过重复建议','Duplicate suggestion skipped'],disabled:['自动生成已关闭','Automatic suggestions are off'],
@@ -859,6 +860,8 @@ window.__ModuleLoader__.load({
       if(result.sent!==false||result.text!=null)throw Error('Invalid abstention response');
       return {kind:'none',reason:typeof result.reason==='string'&&Object.hasOwn(replyNoneReasons,result.reason)?result.reason:'none'};
      }
+     // A manual or legacy text-only result is not an automatic, evidence-checked offer.
+     if(automatic&&(result.kind!=='candidate'||result.sent!==false||typeof result.offerId!=='string'||!result.offerId.trim()||!['plan','accept','advance','remind','answer'].includes(result.intent)))return {kind:'none',reason:'invalid'};
      if(typeof result.text!=='string'||!result.text.trim())throw Error('Invalid reply draft response');
      return {before,span,result};
     }
@@ -1040,7 +1043,12 @@ window.__ModuleLoader__.load({
        const record=key=>setLast({sessionId:before.sessionId,sourceMessageId:before.sourceMessageId,automatic,key});
        let requested=false;
        try{
-        const result=await generateReplyDraft({read,automatic,claim,call:(...args)=>{requested=true;setBusy(true);drop();setMessage('');return call(...args);}});
+        const result=await generateReplyDraft({read,automatic,claim,call:(...args)=>{
+         // A manual generation supersedes this reply's still-pending idle attempt.
+         // In particular, don't pay again just because the manual draft was filtered.
+         if(!automatic)attempted.current.add(before.sourceMessageId);
+         requested=true;setBusy(true);drop();setMessage('');return call(...args);
+        }});
         if(!current())return;
         if(!requested){if(automatic)record('preparing');else setMessage(t('输入状态已变化，请重试。','Input changed. Please retry.'));return;}
         record(!result?'discarded':result.kind==='none'?result.reason:'candidate');
@@ -1137,7 +1145,7 @@ window.__ModuleLoader__.load({
           let stopped=false;let pollTimer;let lastReport=0;
           activity=installChatActivity(ctx.locale,{onDiagnostic:value=>{
             if(stopped||Date.now()-lastReport<5000)return;lastReport=Date.now();
-            call('client-report',{runtime:{...value,build:'atelier-1.8.0-dev.4'}}).catch(error=>console.error('[atelier] client diagnostic:',error));
+            call('client-report',{runtime:{...value,build:'atelier-1.8.0-dev.5'}}).catch(error=>console.error('[atelier] client diagnostic:',error));
           }});
           async function refreshDisplay(){
             try{const display=await call('display');if(!stopped){activity.configure(display);updateSidebar(display);}}catch(error){console.error('[atelier] display settings:',error);}
@@ -1157,7 +1165,7 @@ window.__ModuleLoader__.load({
           const[stop,setStop]=React.useState(null);const hotRef=React.useRef(new Set());hotRef.current=new Set(options.snap?Object.values(summaries??{}).filter(row=>sessionRecency(row,now).hot).map(row=>row.id):[]);
           React.useEffect(()=>observeRecentStops(document,()=>hotRef.current,setStop),[]);
           const result=React.useMemo(()=>recentSessionStyles(Object.values(summaries??{}),now,options,stop),[summaries,now,options,stop]);
-          React.useEffect(()=>{call('client-report',{runtime:{build:'atelier-1.8.0-dev.4',sidebar:{recent:result.recent,hot:result.hot,marks:options.marks,snap:options.snap,mode:result.mode}}}).catch(error=>console.error('[atelier] sidebar diagnostic:',error));},[result.recent,result.hot,options]);
+          React.useEffect(()=>{call('client-report',{runtime:{build:'atelier-1.8.0-dev.5',sidebar:{recent:result.recent,hot:result.hot,marks:options.marks,snap:options.snap,mode:result.mode}}}).catch(error=>console.error('[atelier] sidebar diagnostic:',error));},[result.recent,result.hot,options]);
           return h('style',{'data-atelier-sidebar':'recent-v1'},result.css);
         }
         function ActivityMonitor(props){
@@ -1263,7 +1271,7 @@ window.__ModuleLoader__.load({
           React.useEffect(()=>{setOpened(null);},[props.sessionId]);
           const clickable=kind=>({onClick:openDetails(kind),expanded:opened?.kind===kind,controls:popoverId});
           React.useEffect(()=>{
-            call('client-report',{runtime:{build:'atelier-1.8.0-dev.4',footer:{mode:'metrics-only',iconCount:8,speed:speed?.label??'—',family:modelFamily(model),model,input:compactNumber(usage.inputTokens),output:compactNumber(usage.outputTokens),cache:compactNumber(usage.cacheReadTokens),elapsed:compactDuration(elapsed),cost:costs,animation:modelFamily(model)==='gpt'?'orbital':'model-icon',clickable:true,popoverKind:opened?.kind??'',popoverNative:typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype.showPopover==='function'}}}).catch(error=>console.error('[atelier] footer diagnostic:',error));
+            call('client-report',{runtime:{build:'atelier-1.8.0-dev.5',footer:{mode:'metrics-only',iconCount:8,speed:speed?.label??'—',family:modelFamily(model),model,input:compactNumber(usage.inputTokens),output:compactNumber(usage.outputTokens),cache:compactNumber(usage.cacheReadTokens),elapsed:compactDuration(elapsed),cost:costs,animation:modelFamily(model)==='gpt'?'orbital':'model-icon',clickable:true,popoverKind:opened?.kind??'',popoverNative:typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype.showPopover==='function'}}}).catch(error=>console.error('[atelier] footer diagnostic:',error));
           },[model,usage.inputTokens,usage.outputTokens,usage.cacheReadTokens,running,costs,speed?.label,opened?.kind]);
           return h('div',{className:'atelier atelier-dock','data-atelier-footer':'metrics-only','data-model-family':modelFamily(model)},
             h('button',{type:'button',className:'atelier-cell model','data-metric-tip':`${t('model')}: ${model}`,'aria-label':`${t('model')}: ${model}, ${provider}`,'aria-haspopup':'dialog','aria-expanded':opened?.kind==='model','aria-controls':opened?.kind==='model'?popoverId:undefined,onClick:openDetails('model')},h(ModelGlyph,{model,running}),h('span',{className:'atelier-value'},model),h('span',{className:'atelier-provider'},provider)),

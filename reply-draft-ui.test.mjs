@@ -47,9 +47,16 @@ test('an absent editor can arrive or be replaced without leaking IME or key list
  first.dispatchEvent(new Event('keydown'));editor.dispatchEvent(new Event('keydown'));assert.equal(keys,1);
  watch.dispose();sync();editor.dispatchEvent(new Event('keydown'));assert.equal(keys,1);assert.equal(watch.read(),undefined);
 });
+test('automatic UI refuses free-form manual or old replies without validated offer metadata',async()=>{
+ const {state}=fixture();
+ const response={kind:'candidate',sourceMessageId:'a1',reasoningEffort:'low',sent:false,text:'这项通过。',intent:'accept',offerId:'o1'};
+ const read=async patch=>generateReplyDraft({read:()=>state,automatic:true,call:async()=>({...response,...patch})});
+ for(const patch of [{kind:undefined},{intent:'other'},{intent:undefined},{offerId:''},{sent:undefined}])assert.deepEqual(await read(patch),{kind:'none',reason:'invalid'});
+ assert.equal((await read({})).result.text,'这项通过。');
+});
 test('settings only report allowlisted outcomes for this session and source; automatic none stays silent',async()=>{
  const {state}=fixture(),t=(_cn,en)=>en;
- for(const reason of ['no-context','abstained','invalid','filtered','duplicate','disabled','secret text',undefined]){
+ for(const reason of ['no-context','abstained','invalid','filtered','duplicate','disabled','echo','observation','secret text',undefined]){
   const result=await generateReplyDraft({read:()=>state,automatic:true,call:async()=>({kind:'none',sourceMessageId:'a1',sent:false,reasoningEffort:'low',reason})});
   applyReplyDraftOutcome(result,true,assert.fail,assert.fail);
   const last={sessionId:'s1',sourceMessageId:'a1',automatic:true,key:result.reason};

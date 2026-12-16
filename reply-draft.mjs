@@ -1,4 +1,4 @@
-import {AUTO_DRAFT_PROMPT,REPLY_DRAFT_PROMPT,autoDecision,replyContext} from './reply-draft-context.mjs';
+import {AUTO_DRAFT_PROMPT,REPLY_DRAFT_PROMPT,autoDecision,replyContext,draftQuality} from './reply-draft-context.mjs';
 import {createReplyFeedback,replyMetadata as metadata} from './reply-feedback.mjs';
 const messageId = message => typeof message?.id === 'string' && message.id.trim() ? message.id : null;
 const hasReplyText = message => Array.isArray(message?.content)
@@ -94,7 +94,14 @@ export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourc
    if(!stopped)throw Error('模型未返回完整回复草稿');
    const current=assertCurrent();
    const base={sourceMessageId:source.id,provider:route.provider,model:route.model,reasoningEffort:'low',sent:false};
-   if(!automatic){if(!text.trim())return none('invalid');ledger.generated(session,source.id);return {...base,kind:'candidate',text:text.trim()};}
+   if(!automatic){
+    const words=text.trim();
+    if(!words)return none('invalid');
+    if(/^\{\s*"kind"\s*:\s*"none"\s*\}$/u.test(words))return none('abstained');
+    if(/^(?:\{|```)/u.test(words))return none('invalid');
+    const reason=draftQuality(current,words);if(reason)return none(reason);
+    ledger.generated(session,source.id);return {...base,kind:'candidate',text:words};
+   }
    const decision=autoDecision(context,text);
    if(decision.kind==='none')return none(decision.reason);
    // Equal serialized rows alone do not guarantee identical text-block boundaries.

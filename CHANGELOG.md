@@ -4,6 +4,8 @@ All notable public-release changes are documented here. Versions follow Semantic
 
 ## [Unreleased] — standalone workbench
 
+- Automatic and manual suggestions now share a final check against echoing instructions and promising future feedback. An observation request is not an acceptance checkpoint. A manual request supersedes the still-pending idle generation for the same reply.
+
 - The flight panel remembers only confirmed selections for an exact provider/model pair. Restore to preview or forget the choice without changing the current level. Reconnection discards stale replies.
 
 - Development build for DSH 0.3.0-rc.2: preview reasoning levels in the native model menu. Applying in a regular session also asks DSH to save the new-session default.

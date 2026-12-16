@@ -85,6 +85,28 @@ const automatic={automatic:true,sourceMessageId:delivery.id};
 const streamText=text=>[{type:'text-delta',index:0,text},{type:'block-end',index:0,block:{type:'text',text}},{type:'finish',reason:{kind:'stop'}}];
 const noOffer=reason=>({kind:'none',reason,sourceMessageId:delivery.id,reasoningEffort:'low',sent:false});
 
+test('neither path offers to repeat an observation request or invent its outcome',async()=>{
+ const prompt='等我这条回复结束后，保持输入框为空，看看自动回复能否恢复。如果仍然报错，下一步就需要进一步定位具体的 API 错误。';
+ const report={...delivery,content:[{type:'text',text:prompt}]};
+ const request={...user,content:[{type:'text',text:'自动回复还没好'}]};
+ const pledge='我会按你说的在回复结束后保持输入框为空，观察自动回复是否出现；如果仍然没有，我会把「回复建议」里的最新状态提示发给你，继续定位具体的 API 错误。';
+ for(const auto of [true,false])for(const [text,reason] of [[pledge,'echo'],['我先试试，稍后再反馈。','echo'],['这项通过。','observation'],['自动回复出现了。','observation'],['仍然没出现。','observation']]){
+   const raw=auto?JSON.stringify({...approval,text,target:'自动回复',userQuote:request.content[0].text,assistantQuote:prompt}):text;
+   const f=fixture({chunks:streamText(raw)});f.agent.session.deriveMessages=()=>[request,report];
+   const result=await f.service.generate('s',{automatic:auto});
+   assert.deepEqual(result,noOffer(reason));assert.equal(f.calls(),1);
+ }
+});
+
+test('manual generation can abstain, but an independent task request and concise approval survive',async()=>{
+ for(const [text,reason] of [['{"kind":"none"}','abstained'],["I'll check and report back.",'echo'],['收到。','echo'],['请补上复现步骤。',null],['通过。',null]]){
+   const f=fixture({chunks:streamText(text)});f.agent.session.deriveMessages=()=>[reviewUser,delivery];
+   const result=await f.service.generate('s');
+   if(reason)assert.deepEqual(result,noOffer(reason));else assert.equal(result.text,text);
+   assert.equal(f.calls(),1);
+ }
+});
+
 test('Host projection and source agree on DSH metadata; only genuine dialogue enters the auto request',async()=>{
  const metadata=[
   {role:'system',source:{kind:'system-prompt'}},{role:'developer',source:{kind:'tools'}},
