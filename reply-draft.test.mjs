@@ -85,6 +85,27 @@ const automatic={automatic:true,sourceMessageId:delivery.id};
 const streamText=text=>[{type:'text-delta',index:0,text},{type:'block-end',index:0,block:{type:'text',text}},{type:'finish',reason:{kind:'stop'}}];
 const noOffer=reason=>({kind:'none',reason,sourceMessageId:delivery.id,reasoningEffort:'low',sent:false});
 
+test('missing control followed by a repair and a visual check offers local feedback without a model',async()=>{
+ const question='好像更新了一下 DSH 我们的思考强度滑块又没了';
+ const report='已经修复，**工作台已在本机重新加载并生效。**\n| 飞船思考滑块 | 消失 | ✅ 已重新注册 |\n**现在重新打开右下角模型菜单，飞船滑块应该已经回来了。** 我还没有直接验证屏幕上的视觉效果。';
+ for(const auto of [false,true]){
+   const f=fixture(),rows=[{...user,content:[{type:'text',text:question}]},{...delivery,content:[{type:'text',text:report}]}];
+   f.agent.session.deriveMessages=()=>rows;
+   const result=await f.service.generate('s',{automatic:auto,sourceMessageId:delivery.id});
+   assert.equal(result.kind,'candidate');assert.equal(result.intent,'visibility');assert.equal(result.origin,'local');
+   assert.equal(result.text,'滑块回来了。');assert.equal(result.sent,false);assert.ok(result.offerId);assert.equal(result.provider,undefined);
+   assert.ok(f.service.feedback('s',{offerId:result.offerId,sourceMessageId:delivery.id,event:'dismissed'}));
+   assert.deepEqual(await f.service.generate('s'),noOffer('duplicate'));assert.equal(f.calls(),0);
+ }
+});
+
+test('failed or unrelated repair cannot produce a positive local answer or fall through to a model',async()=>{
+ for(const prefix of ['按钮已修复。','滑块修复失败。','滑块已修复，但尚未应用。','滑块已修复，重开后仍没回来。','滑块已修复。是否授权部署？','滑块已修复。要发布吗？']){
+   const f=fixture();f.agent.session.deriveMessages=()=>[{...user,content:[{type:'text',text:'滑块不见了'}]},{...delivery,content:[{type:'text',text:prefix+'重新打开菜单，看看滑块是否出现。'}]}];
+   assert.deepEqual(await f.service.generate('s',automatic),noOffer('observation'),prefix);assert.equal(f.calls(),0);
+ }
+});
+
 test('neither path offers to repeat an observation request or invent its outcome',async()=>{
  const prompt='等我这条回复结束后，保持输入框为空，看看自动回复能否恢复。如果仍然报错，下一步就需要进一步定位具体的 API 错误。';
  const report={...delivery,content:[{type:'text',text:prompt}]};

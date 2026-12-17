@@ -1,5 +1,5 @@
 // All dialogue below is untrusted evidence; only this instruction controls drafting.
-export const REPLY_CONTEXT_POLICY=Object.freeze({version:5,mode:'task-evidence-and-scene-style',maxUserTurns:6,maxMessages:12,maxTextChars:24000,sensitiveConfirmationRequired:true});
+export const REPLY_CONTEXT_POLICY=Object.freeze({version:6,mode:'task-evidence-and-scene-style',maxUserTurns:6,maxMessages:12,maxTextChars:24000,sensitiveConfirmationRequired:true});
 const progressRule=`Give the shortest natural user reply that changes the next step. A decision like “通过。” or “就按这套做。” can be enough. Never narrate what the user will do, paraphrase instructions in first person, or promise to report later. If the assistant asks the human to observe a result, reproduce an issue, or provide fresh evidence, the observation is unknown. Do not invent it, assume acceptance, or promise to check. Example: “保持输入框为空，观察建议是否出现” must not yield “我会观察，然后告诉你”. A distinct agreed action still due can be requested. Prefer the user's phrasing over formal summaries.`;
 export const REPLY_DRAFT_PROMPT = `Write ONE candidate next message for the HUMAN USER in an ongoing task, using the recent dialogue supplied as JSON data below. The candidate is a suggestion, NOT a record of what the user has said or approved. The user must review, optionally edit, and send it themselves.
 ${progressRule} If no useful message is supported, return exactly {"kind":"none"} instead of filler.
@@ -111,6 +111,44 @@ function echo(text,assistant){
   // A valid directive may occur inside a question ("是否继续模型设置？").
   // Do not reject that solely for sharing its object and verb.
   return a===b||assistant.split(/[。！!\n]/u).some(sentence=>normalized(sentence)===b);
+}
+
+// A narrow, review-only shortcut for a visible control that disappeared. Never
+// infer success for an operation, a model call, a test or a permission request.
+// null means unrelated (normal drafting); a blocked check must NOT fall through.
+export function controlCheck(context){
+  const [user,assistant]=context.dialogue.slice(-2);
+  if(user?.role!=='user'||assistant?.role!=='assistant'||user.truncated||assistant.truncated)return null;
+  const controls=/滑块|滑杆|按钮|图标|工具栏|侧边栏|菜单|输入框|开关|\b(?:slider|button|icon|toolbar|sidebar)\b/giu;
+  const missing=/不见了|没了|消失了?|找不到|看不到|不显示|没显示|\b(?:gone|missing|disappeared|vanished)\b/iu;
+  const cleanLine=s=>s.replace(/[*_`]/gu,'').trim();
+  const question=cleanLine(user.text),report=cleanLine(assistant.text);
+  const subjects=new Set(clauses(question).filter(s=>missing.test(s)).flatMap(s=>s.match(controls)??[]).map(s=>s.toLowerCase()));
+  if(subjects.size!==1)return null;
+  const [target]=subjects,english=/^[a-z]+$/u.test(target);
+  const same=s=>(s.match(controls)??[]).some(x=>x.toLowerCase()===target);
+  const repaired=/(?:已(?:经)?(?:修复|修好|恢复|修正|改好)|修好了|恢复了|\b(?:fixed|restored|repaired)\b)/iu;
+  const check=/(?:重新打开|重开|刷新|打开|看看|请确认|看一下|检查一下|\b(?:reopen|refresh|check|look for)\b)/iu;
+  const visible=/(?:回来|恢复|出现|显示|看见|看到|找得到|可见|\b(?:back|visible|appears?|see|shows?)\b)/iu;
+  const sentences=report.split(/[。！？!?\n]|\.\s+/u).map(s=>s.trim()).filter(Boolean);
+  const prompt=sentences.findIndex((s,i)=>same(s)&&visible.test(s)&&(check.test(s)||check.test(sentences[i-1]??'')));
+  if(prompt<0)return null;
+  const blocked={kind:'none',reason:'observation'};
+  const anchors=sentences.slice(0,prompt+1).flatMap(clauses).filter(s=>repaired.test(s));
+  const linked=anchors.some(s=>same(s)||/^(?:已(?:经)?(?:修复|修好|恢复)|修好了|恢复了|fixed)$/iu.test(s));
+  if(!linked||cancel.test(question)||finalOnly.test(question)||context.agreements.some(a=>a.kind==='final-review')||
+     /不要|不用|隐藏|移除|删除|别再|取消|示例|举例|假设|模拟|\b(?:hide|remove|example|imagine|do not)\b/iu.test(question)||
+     /```|示例|举例|假设|模拟|仍需授权|尚未应用|未生效|还没修好|需(?:要)?你同意|待确认|尚未安装|未安装|未应用|未修好|修复未完成|\b(?:example|hypothetical|pending approval|not applied)\b/iu.test(report)||
+     sensitiveDecision.test(report)||asksToStart.test(report)||report.split(/[。！!\n]/u).some(s=>waiting.test(s)&&(danger.test(s)||permissionChange.test(s))))return blocked;
+  const unresolved=sentences.some(s=>{
+    if(/^(?:如果|若|假如|if\b)/iu.test(s)&&/(?:告诉我|反馈|发给我|let me know)/iu.test(s))return false;
+    // A before/after line can mention the original defect without reporting it as current.
+    if(same(s)&&missing.test(s)&&!/(?:消失|不见了|没了)\s*\|\s*(?:✅\s*)?已(?:重新注册|恢复|显示)/u.test(s))return true;
+    return failure.test(s)||priorProblem.test(s)||partial.test(s)||/(?:仍|还是|依然|还没|没有|尚未|未能|不会|不能|未).{0,6}(?:回来|恢复|出现|显示|看见|看到|生效|完成)|\b(?:still missing|not (?:back|visible|restored|fixed))\b/iu.test(s);
+  });
+  if(unresolved||!privateEvidence.get(context)?.get(user.id)?.some(s=>same(s)&&missing.test(s))||
+    !privateEvidence.get(context)?.get(assistant.id)?.some(s=>same(s)&&visible.test(s)))return blocked;
+  return {kind:'candidate',intent:'visibility',target,text:english?`The ${target} is back.`:`${target}回来了。`};
 }
 
 // The manual path has no intent schema. Keep this final check independent of

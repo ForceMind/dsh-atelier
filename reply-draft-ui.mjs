@@ -16,7 +16,12 @@ export async function generateReplyDraft({read,call,automatic=false,claim}){
  if(automatic&&claim&&!claim(before))return null;
  const result=await call('reply-draft',{sessionId:before.sessionId,sourceMessageId:before.sourceMessageId,automatic});
  if(!replyDraftCanApply(before,read()))return null;
- if(!result||result.reasoningEffort!=='low'||result.sourceMessageId!==before.sourceMessageId||result.sent===true)throw Error('Invalid reply draft response');
+ if(!result||result.sourceMessageId!==before.sourceMessageId||result.sent===true)throw Error('Invalid reply draft response');
+ if(result.origin==='local'||result.intent==='visibility'){
+  if(result.origin!=='local'||result.intent!=='visibility'||result.kind!=='candidate'||result.sent!==false||typeof result.offerId!=='string'||!result.offerId.trim()||typeof result.text!=='string'||! /^(?:(?:滑块|滑杆|按钮|图标|工具栏|侧边栏|菜单|输入框|开关)回来了。|The (?:slider|button|icon|toolbar|sidebar) is back\.)$/u.test(result.text))return {kind:'none',reason:'invalid'};
+  return {before,span,result};
+ }
+ if(result.reasoningEffort!=='low')throw Error('Invalid reply draft response');
  if(result.kind==='none'){
   if(result.sent!==false||result.text!=null)throw Error('Invalid abstention response');
   return {kind:'none',reason:typeof result.reason==='string'&&Object.hasOwn(replyNoneReasons,result.reason)?result.reason:'none'};
@@ -31,7 +36,7 @@ export function replyDraftStatus(last,state,t){
  if(!state.sourceMessageId)return t('等待助手完成文字回复。','Waiting for a completed assistant reply.');
  if(!last||last.sessionId!==state.sessionId||last.sourceMessageId!==state.sourceMessageId)return '';
  const label=last.automatic?t('最近自动生成：','Last automatic attempt: '):t('最近手动生成：','Last manual attempt: ');
- const messages={...replyNoneReasons,none:['暂无合适建议','No suitable suggestion'],candidate:['已生成建议','Suggestion generated'],
+  const messages={...replyNoneReasons,none:['没有可用建议','No suitable suggestion'],candidate:['已生成建议','Suggestion generated'],visibility:['本地短反馈，请在看到控件后使用','Local suggestion: use only if visible'],
   discarded:['输入或编辑器已变化，建议已丢弃','Input or editor changed; suggestion discarded'],
    preparing:['输入框尚未就绪，未发起请求','Editor not ready; no request sent'],
    'already-attempted':['已尝试，可手动重试','Already attempted; retry manually'],failed:['生成失败，请检查模型设置后重试','Generation failed. Check the model settings and retry.']};
@@ -39,7 +44,7 @@ export function replyDraftStatus(last,state,t){
 }
 export function applyReplyDraftOutcome(result,automatic,showCandidate,showNoCandidate){
  if(!result)return;
- if(result.kind==='none'){if(!automatic)showNoCandidate();return;}
+ if(result.kind==='none'){if(!automatic)showNoCandidate(result.reason);return;}
  showCandidate(result);
 }
 // Restored candidates share their result identity. Consume synchronously before
@@ -148,11 +153,12 @@ export function installReplyDraft(ctx,React,call){
    failed&&h('button',{type:'button',disabled:busy,onClick:()=>void perform('read')},t('重新读取','Retry')));
  }
  function channel(id){if(!views.has(id))views.set(id,{text:'',accept:null,listeners:new Set()});return views.get(id);}
- function publish(id,text,accept=null){const view=channel(id);if(view.text===text&&view.accept===accept)return;view.text=text;view.accept=accept;for(const fn of view.listeners)fn();}
+ function publish(id,text,accept=null,visibility=false){const view=channel(id);if(view.text===text&&view.accept===accept&&view.visibility===visibility)return;view.text=text;view.accept=accept;view.visibility=visibility;for(const fn of view.listeners)fn();}
  function Candidate(props){
   const view=channel(props.sessionId),root=React.useRef(null),token=React.useId().replace(/[^a-zA-Z0-9_-]/g,''),[geometry,setGeometry]=React.useState(null),[height,setHeight]=React.useState(0);
   const accept=React.useSyncExternalStore(fn=>{view.listeners.add(fn);return()=>view.listeners.delete(fn);},()=>view.accept);
-  const text=view.text;
+  const text=view.text,zh=ctx.locale.getSnapshot().active.startsWith('zh');
+  const hint=view.visibility?(zh?'看到后再用 · Tab 只填入':'If visible · Tab to insert'):'';
   React.useLayoutEffect(()=>{
    if(!text||!root.current){setHeight(0);return;}
    const card=root.current.closest('[data-composer-card]'),editor=card?.querySelector('[data-composer-input]');if(!editor)return;
@@ -162,7 +168,7 @@ export function installReplyDraft(ctx,React,call){
   React.useLayoutEffect(()=>{if(!text||!root.current)return;const element=root.current;const measure=()=>setHeight(Math.ceil(element.getBoundingClientRect().height));measure();const observer=new ResizeObserver(measure);observer.observe(element);return()=>observer.disconnect();},[text,geometry]);
   return text?h('div',{ref:root,'data-atelier-reply-candidate':token,className:'atelier-reply-candidate','aria-live':'polite',style:geometry?{left:geometry.left,top:geometry.top,width:geometry.width,font:geometry.font,lineHeight:geometry.lineHeight,letterSpacing:geometry.letterSpacing,padding:geometry.padding,wordBreak:geometry.wordBreak,overflowWrap:geometry.overflowWrap}:undefined},
    h('style',null,`[data-composer-card]:has([data-atelier-reply-candidate="${token}"]) :is([data-input-scroll],[data-composer-input]){min-height:${height}px}`),
-   h('div',{className:'atelier-reply-candidate-text'},text,h('span',{'aria-hidden':true,className:'atelier-candidate-tab-space'})),h('button',{type:'button',className:'atelier-accept-suggestion','data-atelier-accept-suggestion':'',onClick:()=>accept?.(),'aria-label':'采纳建议到输入框',title:'点击或按Tab采纳，不发送'},'Tab ↹')):null;
+   h('div',{className:'atelier-reply-candidate-text'},text,hint&&h('small',{style:{marginInlineStart:'0.6em',color:'var(--dsw-alias-label-tertiary)'}},hint),h('span',{'aria-hidden':true,className:'atelier-candidate-tab-space'})),h('button',{type:'button',className:'atelier-accept-suggestion','data-atelier-accept-suggestion':'',onClick:()=>accept?.(),'aria-label':hint||(zh?'采纳建议到输入框':'Insert suggestion'),title:hint||(zh?'点击或按Tab采纳，不发送':'Click or Tab to insert, not send')},'Tab ↹')):null;
  }
  function ReplyDraft(props){
   React.useSyncExternalStore(fn=>ctx.locale.subscribe(fn),()=>ctx.locale.getSnapshot());const zh=ctx.locale.getSnapshot().active.startsWith('zh'),t=(cn,en)=>zh?cn:en;
@@ -177,7 +183,7 @@ export function installReplyDraft(ctx,React,call){
   const hide=()=>{candidate.current=null;publish(props.sessionId,'');};
   const drop=()=>{cachedCandidate.current=null;hide();};
   function acceptCandidate(expected){const chosen=candidate.current;if(!chosen||chosen!==expected)return false;const state=read();drop();return acceptReplyDraft(chosen,state,call);}
-  function displayCandidate(offer){cachedCandidate.current=offer;candidate.current=offer;publish(props.sessionId,offer.result.text,()=>acceptCandidate(offer));}
+  function displayCandidate(offer){cachedCandidate.current=offer;candidate.current=offer;publish(props.sessionId,offer.result.text,()=>acceptCandidate(offer),offer.result.intent==='visibility');}
   React.useLayoutEffect(()=>{
    mounted.current=true;epoch.current++;flight.current=false;setBusy(false);drop();setMessage('');
    const card=anchor.current?.closest('[data-composer-card]');
@@ -212,8 +218,8 @@ export function installReplyDraft(ctx,React,call){
     }});
     if(!current())return;
     if(!requested){if(automatic)record('preparing');else setMessage(t('输入状态已变化，请重试。','Input changed. Please retry.'));return;}
-    record(!result?'discarded':result.kind==='none'?result.reason:'candidate');
-    applyReplyDraftOutcome(result,automatic,displayCandidate,()=>setMessage(t('暂无合适的回复建议。','No suitable reply suggestion.')));
+    record(!result?'discarded':result.kind==='none'?result.reason:result.result.intent==='visibility'?'visibility':'candidate');
+    applyReplyDraftOutcome(result,automatic,displayCandidate,reason=>setMessage(Object.hasOwn(replyNoneReasons,reason)?t(...replyNoneReasons[reason]):t('没有可用建议','No suitable suggestion')));
    }
    catch(error){
     if(!current())return;

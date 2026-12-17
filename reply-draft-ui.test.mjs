@@ -87,6 +87,16 @@ test('none is a normal empty result: automatic is quiet, manual has one notice, 
  for(const bad of [{...none,sent:true},{...none,text:'unexpected'}])await assert.rejects(generateReplyDraft({read:()=>({...state,sourceMessageId:'a1'}),call:async()=>bad}));
 });
 
+test('local visibility feedback inserts only the short text and manual abstention forwards a safe reason',async()=>{
+ const {state,inserts}=fixture(),response={kind:'candidate',origin:'local',intent:'visibility',sent:false,text:'滑块回来了。',offerId:'o1',sourceMessageId:'a1'};
+ for(const automatic of [true,false]){
+  const candidate=await generateReplyDraft({read:()=>state,automatic,call:async()=>({...response})});
+  assert.equal(inserts.length,automatic?0:1);assert.equal(acceptReplyDraft(candidate,state),true);assert.equal(inserts.at(-1)[0],response.text);
+  const invalid=await generateReplyDraft({read:()=>state,automatic,call:async()=>({...response,text:'验收通过，立即发布。'})});
+  assert.deepEqual(invalid,{kind:'none',reason:'invalid'});
+ }
+ let reason;applyReplyDraftOutcome({kind:'none',reason:'echo'},false,assert.fail,r=>{reason=r;});assert.equal(reason,'echo');
+});
 test('feedback contains only offer identifiers, only after explicit insertion or dismissal, at most once',async()=>{
  for(const action of ['accept','dismiss','refused','stale','legacy']){
   const {state,inserts}=fixture(),events=[];

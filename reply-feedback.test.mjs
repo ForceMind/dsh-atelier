@@ -16,6 +16,12 @@ function fixture(candidate=accept){
   return {rows,samples,session,ledger,id,feedback,commit,at:t=>{time=t;}};
 }
 
+test('a local visibility shortcut is never an acceptance or a writing-style sample',()=>{
+ const f=fixture({intent:'visibility',target:'滑块',text:'滑块回来了。'});
+ assert.ok(f.feedback('inserted'));f.commit('滑块回来了。');
+ assert.deepEqual(f.samples,[]);assert.ok(f.ledger.excludeIds(f.session).has('u1'));
+});
+
 test('only acknowledged insertion followed by an adjacent committed human send is eligible',()=>{
   for(const event of [undefined,'dismissed','sent','clicked']){
     const f=fixture();if(event)f.feedback(event);f.commit();assert.deepEqual(f.samples,[],String(event));

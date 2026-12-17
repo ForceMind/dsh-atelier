@@ -1,4 +1,4 @@
-import {AUTO_DRAFT_PROMPT,REPLY_DRAFT_PROMPT,autoDecision,replyContext,draftQuality} from './reply-draft-context.mjs';
+import {AUTO_DRAFT_PROMPT,REPLY_DRAFT_PROMPT,autoDecision,replyContext,draftQuality,controlCheck} from './reply-draft-context.mjs';
 import {createReplyFeedback,replyMetadata as metadata} from './reply-feedback.mjs';
 const messageId = message => typeof message?.id === 'string' && message.id.trim() ? message.id : null;
 const hasReplyText = message => Array.isArray(message?.content)
@@ -56,7 +56,16 @@ export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourc
   const userIndex=humanIndex(messages);
   const scope=messageId(messages[userIndex]),latest=context.dialogue.findLast(row=>row.role==='user'),terminal=context.dialogue.at(-1);
   // Never pay for a response that cannot be bound to both complete rows.
-  if(automatic&&(!scope||latest?.id!==userIndex+1||latest.truncated||terminal?.id!==index+1||terminal.truncated||source.text.length>16000))return none('no-context');
+  const complete=!!scope&&latest?.id===userIndex+1&&!latest.truncated&&terminal?.id===index+1&&!terminal.truncated&&source.text.length<=16000;
+  if(automatic&&!complete)return none('no-context');
+  // Both entry points use the same bounded local choice. No provider call or
+  // model success is implied, and a rejected/failed generation never falls back.
+  const check=complete?controlCheck(context):null;
+  if(check){
+   if(check.kind==='none')return none(check.reason);
+   const offerId=ledger.offer(session,source.id,scope,check);
+   return offerId?{kind:'candidate',origin:'local',intent:'visibility',text:check.text,sourceMessageId:source.id,offerId,sent:false}:none('duplicate');
+  }
   const controller=new AbortController();pending.set(sessionId,controller);
   const assertCurrent=()=>{
    if(closed||automatic&&!autoEnabled()||getAgent(sessionId)!==agent||agent.session!==session||agent.status!=='idle')throw Error('会话内容已变化，草稿已丢弃');

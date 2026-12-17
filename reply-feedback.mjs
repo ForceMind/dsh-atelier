@@ -2,7 +2,7 @@
 // The Host caller must pass committed appends (never input edits or UI 'send' claims).
 import {createHash,randomUUID} from 'node:crypto';
 const hash=s=>createHash('sha256').update(s).digest('hex');
-const TTL=300_000, intents=new Set(['plan','accept','advance','remind','answer']);
+const TTL=300_000, intents=new Set(['plan','accept','advance','remind','answer','visibility']);
 export const replyMetadata = message => message?.role==='system'||message?.role==='developer'||(
  message?.role==='user'&&message.source?.kind&&message.source.kind!=='user'&&(
   ['snapshot','catalog','instructions'].includes(message.source.form)||
@@ -94,7 +94,7 @@ export function createReplyFeedback({onSample=()=>{},now=Date.now,newId=randomUU
     if(!same&&!compatible(o,text))return;
     remember(s.scopeAliases,m.id,o.task,128);
     if(same)remember(s.exclude,m.id,true,256);
-    onSample(o.intent,text,{edited:!same});
+    if(o.intent!=='visibility')onSample(o.intent,text,{edited:!same});
   }
   return {offer,feedback,observed,generated,committed,excludeIds:session=>new Set(sessions.get(session)?.exclude.keys()??[])};
 }
