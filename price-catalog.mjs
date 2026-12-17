@@ -19,9 +19,13 @@ export const USER_PRICE_GROUPS=Object.freeze([
   Object.freeze({id:'user-deepseek-off',title:'用户提供 · DeepSeek 空闲参考价（手动）',basis:'user-supplied-unverified',warning:'未核验分时规则、节假日与地区，不自动切价。导入后按此固定价重估整个会话，不是历史分时账单；不要与高峰规则同时导入。',entries:Object.freeze([userRate('deepseek-v4-pro',4.5,.15,13.5,'manual off-peak'),userRate('deepseek-flash',1,.02,4,'manual off-peak; V4.1 Flash alias')])}),
 ]);
 export const PRICE_CATALOG=Object.freeze({
-  reviewedAt:'2026-10-26',
-  basis:'official-github-snapshot; not live website verification',
+  reviewedAt:'2026-12-16',
+  basis:'official documentation and GitHub snapshots; see checkedAt per entry; not a live feed',
   entries:Object.freeze([
+    Object.freeze({provider:'*',model:'gpt-6.3-astra',currency:'USD',input:8,output:40,cacheRead:.4,cacheWrite:10,cacheWrite12h:20,requireCacheRates:true,
+      longContext:Object.freeze({threshold:272000,input:16,output:60,cacheRead:.8,cacheWrite:20,cacheWrite12h:40}),
+      source:'https://developers.openai.com/api/docs/models/gpt-6.3-astra',checkedAt:'2026-12-16',
+      label:'OpenAI Standard API equivalent; >272K input applies to entire request; write assumes 30m unless 12h reported; not reseller invoice'}),
     Object.freeze({provider:'*',model:'mimo-v2.5-pro',currency:'USD',input:1,output:3,cacheRead:.2,requireCacheRates:true,source:'https://github.com/XiaomiMiMo/awesome-mimo-agent/blob/9b84a73ac88ca2bbe5fc560d073a7767abb87dc8/docs/pi_mono.md',checkedAt:'2026-10-26',label:'Official integration-example snapshot; Pi cost units USD/M tokens; not live rate verification; cache-write zero in example not treated as verified free; not Token Plan invoice'}),
     Object.freeze({provider:'*',model:'MiniMax-M2.5',currency:'USD',input:.15,output:1.2,requireCacheRates:true,source:'https://github.com/MiniMax-AI/MiniMax-M2.5/blob/415f5fa67d4f21150b305dd0830e336df1a150cc/README.md#L129-L133',checkedAt:'2026-10-26',label:'Official GitHub snapshot; Standard M2.5 = half Lightning .30/2.40; cache rates unknown so cached usage remains unpriced; not reseller invoice'}),
     Object.freeze({provider:'*',model:'claude-haiku-5-5',currency:'USD',input:.1,output:.5,cacheRead:.01,cacheWrite:.125,longContext:{threshold:100000,input:.5,output:2.5,cacheRead:.05,cacheWrite:.625},source:claudeSource+'#L2230-L2236',checkedAt:'2026-10-26',label:'Official GitHub snapshot; Standard API equivalent; >100K prompt tier; cache write assumes 5m, not 1h; not reseller invoice'}),

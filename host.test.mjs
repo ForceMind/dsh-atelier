@@ -405,7 +405,15 @@ test('missing or invalid usage remains explicitly unknown in aggregate cost',asy
 
 test('settings exposes documented price presets without silently replacing user pricing',async t=>{
   const h=await setup(t);const result=await h.operate({action:'settings'});
-  assert.deepEqual(result.settings.prices,[]);assert.equal(result.priceCatalog.groups.length,6);assert.ok(result.priceCatalog.groups.every(group=>group.basis==='user-supplied-unverified'));assert.equal(result.priceCatalog.entries.length,5);assert.ok(result.priceCatalog.entries.every(row=>row.source.includes('/blob/')&&!row.model.includes('*')));assert.ok(result.priceCatalog.pending.some(row=>row.vendor==='Kimi'));
+  assert.deepEqual(result.settings.prices,[]);assert.equal(result.priceCatalog.groups.length,6);assert.ok(result.priceCatalog.groups.every(group=>group.basis==='user-supplied-unverified'));assert.equal(result.priceCatalog.entries.length,6);assert.ok(result.priceCatalog.entries.every(row=>!row.model.includes('*')&&(row.model==='gpt-6.3-astra'?row.source==='https://developers.openai.com/api/docs/models/gpt-6.3-astra':row.source.includes('/blob/'))));assert.ok(result.priceCatalog.pending.some(row=>row.vendor==='Kimi'));
+});
+
+test('Astra 6.3 footer prices each request independently without importing a preset',async t=>{
+  const h=await setup(t);
+  for(const [seq,inputTokens] of [[1,272000],[2,272001]])h.feed('alpha',{type:'assistant/message',seq,data:{message:{source:{provider:'myapi-sub',model:'gpt-6.3-astra'},content:[]},usage:{inputTokens,outputTokens:1000,cacheReadTokens:72000,inputIncludesCache:true}}});
+  const {cost}=await h.operate({action:'status'},'alpha');
+  assert.equal(cost.unknown,0);assert.equal(cost.sources.length,2);
+  assert.ok(Math.abs(cost.totals.USD-(1.6688+3.317616))<1e-10);
 });
 
 test('strict cache unknowns do not erase known costs in the same context tier',async t=>{

@@ -4,6 +4,8 @@ All notable public-release changes are documented here. Versions follow Semantic
 
 ## [Unreleased] — standalone workbench
 
+- dev.8: add the exact `gpt-6.3-astra` OpenAI Standard USD reference, including short/long context and 30-minute/12-hour cache writes. No settings migration or automatic currency conversion.
+
 - dev.7: offer an optional local short reply for a repaired UI control awaiting visual confirmation. Manual suggestions show the reason when there is no candidate. No automatic sends or acceptance learning from local feedback.
 
 - dev.6: fix the rc.2-only engine pin that prevented the entire workbench from loading on DSH 0.3.0-rc.3. Keep rc.2 and accept compatible 0.3 updates without exemptions.
