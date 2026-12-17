@@ -4,6 +4,8 @@ All notable public-release changes are documented here. Versions follow Semantic
 
 ## [Unreleased] — standalone workbench
 
+- dev.9: add a currency-specific registered-model audit, exact route drafts, seven GPT Standard USD references and explicit custom-rule precedence. Update Kimi Code model aliases without pricing the K2.8 Preview route as K2.7. Preserve missing cache data and suppress output-speed estimates from intervals below 250 ms.
+
 - dev.8: add the exact `gpt-6.3-astra` OpenAI Standard USD reference, including short/long context and 30-minute/12-hour cache writes. No settings migration or automatic currency conversion.
 
 - dev.7: offer an optional local short reply for a repaired UI control awaiting visual confirmation. Manual suggestions show the reason when there is no candidate. No automatic sends or acceptance learning from local feedback.

@@ -47,9 +47,15 @@ test('dedicated draft route defaults automatic and validates exact paired identi
 });
 
 test('documented presets validate, preserve custom overrides and never price pending vendors',()=>{
-  const checked=validateSettings({prices:mergeCatalogPrices([])});assert.equal(checked.prices.length,6);
-  for(const entry of checked.prices){const price=priceUsage({inputTokens:1000,outputTokens:100},'channel',entry.model,checked.prices);assert.equal(price.known,true);assert.ok(price.source.includes(entry.model==='gpt-6.3-astra'?'https://developers.openai.com/api/docs/models/gpt-6.3-astra':'/blob/'));}
-  const custom={...PRICE_CATALOG.entries[0],input:99};const before=structuredClone(custom);const merged=mergeCatalogPrices([custom]);assert.equal(merged.length,6);assert.equal(merged.find(row=>row.model===custom.model).input,99);assert.deepEqual(custom,before);assert.notEqual(merged[0],custom);
+  const checked=validateSettings({prices:mergeCatalogPrices([])});assert.equal(checked.prices.length,13);
+  for(const entry of checked.prices){
+    const price=priceUsage({inputTokens:1000,outputTokens:100},'channel',entry.model,checked.prices);
+    assert.equal(price.known,true);
+    if(entry.model.startsWith('gpt-'))assert.equal(entry.source,`https://developers.openai.com/api/docs/models/${entry.model}`);
+    else assert.ok(entry.source.includes('/blob/'));
+    assert.ok(price.source.includes(`${entry.source} (${entry.checkedAt}; standard-short`));
+  }
+  const custom={...PRICE_CATALOG.entries[0],input:99};const before=structuredClone(custom);const merged=mergeCatalogPrices([custom]);assert.equal(merged.length,checked.prices.length);assert.equal(merged.find(row=>row.model===custom.model).input,99);assert.deepEqual(custom,before);assert.notEqual(merged[0],custom);
   assert.equal(priceUsage({inputTokens:1000,outputTokens:100},'channel','kimi-k3',checked.prices).known,false);
 });
 

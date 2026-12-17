@@ -27,7 +27,7 @@ export function cacheWindow(records,limit=20){
   const rows=[...records].filter(row=>row.endedAt!=null).sort((a,b)=>b.startedAt-a.startedAt).slice(0,limit);
   let reportedInput=0,read=0,missing=0;const samples=rows.map(row=>{const usage=cacheUsage(row.usage);if(usage.cacheReported){reportedInput+=usage.input;read+=usage.read;}else missing++;return {id:row.id,startedAt:row.startedAt,provider:row.provider,model:row.model,...usage,stability:row.cacheStability??null};});
   const inputKnownSamples=samples.filter(row=>row.inputKnown);const allKnownInput=inputKnownSamples.reduce((sum,row)=>sum+row.input,0);
-  return {scope:'recent-completed-attempts',limit,samples,reported:rows.length-missing,missing,total:rows.length,weightedRatio:reportedInput>0?read/reportedInput:null,observedRatio:allKnownInput>0?read/allKnownInput:null,allKnownInput,inputKnownSamples:inputKnownSamples.length,reportedInput,read,coverage:'bounded retained records; not complete session history',layer:'normalized pre-adapter comparison; not provider cache-key evidence'};
+  return {scope:'recent-completed-attempts',limit,samples,reported:rows.length-missing,missing,total:rows.length,weightedRatio:reportedInput>0?read/reportedInput:null,observedRatio:reportedInput>0&&allKnownInput>0?read/allKnownInput:null,allKnownInput,inputKnownSamples:inputKnownSamples.length,reportedInput,read,coverage:'bounded retained records; not complete session history',layer:'normalized pre-adapter comparison; not provider cache-key evidence'};
 }
 export function cacheDiagnosis(records){
   const rows=[...records].filter(row=>row.endedAt!=null).sort((a,b)=>a.startedAt-b.startedAt).slice(-8);

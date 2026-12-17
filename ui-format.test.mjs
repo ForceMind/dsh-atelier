@@ -15,6 +15,20 @@ test('output speed uses actual API tokens after first output and rejects missing
   assert.equal(outputThroughput({...record,usage:{outputTokens:0}}).label,'0.0 tok/s');
 });
 
+test('buffered output keeps the raw interval and API count without inventing a rate',()=>{
+  const record={state:'tool-calls',firstOutputAt:1000,endedAt:3000,usage:{outputTokens:502}};
+  for(const ms of [0,1,249]){
+    const rate=outputThroughput({...record,generationEndedAt:1000+ms});
+    assert.equal(rate.generationMs,ms);assert.equal(rate.outputTokens,502);
+    assert.equal(rate.tokensPerSecond,null);assert.equal(rate.label,'—');assert.equal(rate.reason,'interval-too-short');
+  }
+  assert.equal(outputThroughput({...record,generationEndedAt:999}).generationMs,null);
+  assert.equal(outputThroughput({...record,generationEndedAt:1250}).tokensPerSecond,2008);
+  const live={state:'streaming',firstOutputAt:1000,outputEstimate:502};
+  assert.equal(liveOutputThroughput(live,1249),null);
+  assert.equal(liveOutputThroughput(live,1250).tokensPerSecond,2008);
+});
+
 test('screenshot token values compress to K/M and retain sensible boundary rounding',()=>{
   assert.equal(compactNumber(100716794),'100.7M');assert.equal(compactNumber(173110),'173.1K');assert.equal(compactNumber(73211008),'73.2M');
   for(const [input,expected] of [[0,'0'],[999,'999'],[1000,'1K'],[999950,'1M'],[1e9,'1B'],[-1,'—'],[NaN,'—']])assert.equal(compactNumber(input),expected);

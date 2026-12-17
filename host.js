@@ -9,7 +9,7 @@ import {conversationRequest,outputThroughput} from './ui-format.mjs';
 import {referencePriceBook,activePriceRules} from './price-book.mjs';
 import { PRICE_CATALOG } from './price-catalog.mjs';
 import {requestFingerprint,compareFingerprints,cacheUsage,cacheWindow,cacheDiagnosis} from './cache-diagnostics.mjs';
-import { DEFAULT_SETTINGS, BUILTIN_PROMPTS, promptLibrary, selectedPrompt, validateSettings, redact, sanitizeStream, estimateTokens, priceUsage, readableRequest, initStats, foldStats } from './core.mjs';
+import { DEFAULT_SETTINGS, BUILTIN_PROMPTS, promptLibrary, selectedPrompt, validateSettings, redact, sanitizeStream, estimateTokens, priceUsage, matchPriceRule, readableRequest, initStats, foldStats } from './core.mjs';
 
 export const name = 'dsh-atelier';
 export const inject = ['sessionProjections', 'storageDomain', 'connection', 'webServer', 'agents', 'tools', 'commands', 'clientModules'];
@@ -201,6 +201,7 @@ export async function apply(ctx, config) {
     return agent?.session ? ctx.sessionProjections.stateOf(agent.session, KEY) : null;
   }
   function costOf(stats) {
+    const rules=activePriceRules(settings);
     const totals = {}, components={};
     let unknown = stats?.unknownUsageResponses??0;
     const sources=new Set();
@@ -208,7 +209,7 @@ export async function apply(ctx, config) {
       const bands=row.priceBands?.length?row.priceBands:[{usage:row.usage,responses:row.responses}];
       for(const band of bands.flatMap(band=>band.cacheGroups?.length?band.cacheGroups.map(group=>({...group,pricingContextTokens:band.pricingContextTokens})):band)){
         if(!band.responses)continue;
-        const price = priceUsage({...band.usage,...(band.pricingContextTokens===undefined?{}:{pricingContextTokens:band.pricingContextTokens})}, row.provider, row.model, activePriceRules(settings));
+        const price = priceUsage({...band.usage,...(band.pricingContextTokens===undefined?{}:{pricingContextTokens:band.pricingContextTokens})}, row.provider, row.model, rules);
         if (price.known) {totals[price.currency] = (totals[price.currency] ?? 0) + price.amount;sources.add(price.source);const bucket=components[price.currency]??={input:0,output:0,cacheRead:0,cacheWrite:0};for(const [key,amount] of Object.entries(price.components??{}))bucket[key]+=amount;}
         else unknown += band.responses ?? 1;
       }
@@ -225,6 +226,53 @@ export async function apply(ctx, config) {
       price: priceUsage(record.usage ?? {inputTokens:record.inputEstimate,outputTokens:record.outputEstimate,inputIncludesCache:false},record.provider,record.model,activePriceRules(settings))};
   }
   const modelManager=createModelManager(ctx,{makeId:randomUUID});
+  // Share only in-flight discovery. A hanging adapter cannot block other routes.
+  let directoryFlight;
+  async function priceDirectory(){
+    const llm=ctx.get('llm');if(!llm)throw Error('Model directory unavailable');
+    const providers=[...new Set(llm.listProviders().map(p=>p.id))].sort();
+    const routes=[],failed=[],seen=new Set();let skipped=0;
+    const exact=(id,max)=>typeof id==='string'&&id.length>0&&id.length<=max&&id===id.trim()&&!/[\0*\r\n]/u.test(id);
+    let cursor=0;
+    async function read(provider){
+      if(!exact(provider,200)){skipped++;return;}
+      let models,timer;
+      try{models=await Promise.race([llm.listModels(provider),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),4000);})]);}
+      catch{failed.push(provider);return;}finally{clearTimeout(timer);}
+      if(!Array.isArray(models)){failed.push(provider);return;}
+      for(const item of models){
+        const model=item?.id;if(!exact(model,300)){skipped++;continue;}
+        const key=JSON.stringify([provider,model]);if(seen.has(key))continue;seen.add(key);
+        routes.push({provider,model});
+      }
+    }
+    await Promise.all(Array.from({length:Math.min(4,providers.length)},async()=>{
+      while(cursor<providers.length&&!closing)await read(providers[cursor++]);
+    }));
+    if(closing)throw Error('Workbench unavailable');
+    routes.sort((a,b)=>a.provider.localeCompare(b.provider)||a.model.localeCompare(b.model));
+    return {routes,failed:failed.sort(),skipped};
+  }
+  async function priceAudit(currency=settings.priceCurrency){
+    if(!['USD','CNY'].includes(currency))throw Error('Unsupported price currency');
+    directoryFlight??=priceDirectory().finally(()=>{directoryFlight=undefined;});
+    const {routes,failed,skipped}=await directoryFlight;
+    const rules=activePriceRules({...settings,priceCurrency:currency});
+    const rows=routes.map(({provider,model})=>{
+      const match=matchPriceRule(provider,model,rules);
+      if(!match)return {provider,model,status:'missing'};
+      const {rule,custom}=match;
+      const gaps=[];
+      for(const field of ['cacheRead','cacheWrite']){
+        if(rule[field]===undefined)gaps.push(field);
+        if(rule.longContext&&rule.longContext[field]===undefined)gaps.push(`longContext.${field}`);
+      }
+      const reference=custom?matchPriceRule(provider,model,rules.slice(rules.customCount))?.rule:undefined;
+      const tierHidden=!!reference?.longContext&&!rule.longContext;
+      return {provider,model,status:gaps.length||tierHidden?'partial':'priced',custom,gaps,tierHidden,rule};
+    });
+    return {currency,revision,rows,failed,skipped,missing:rows.filter(r=>r.status==='missing').length,partial:rows.filter(r=>r.status==='partial').length};
+  }
   async function replyModels(){
     const llm=ctx.get('llm');if(!llm)return {items:[],recommended:null};
     const providers=llm.listProviders(),items=[],seen=new Set();
@@ -279,6 +327,7 @@ export async function apply(ctx, config) {
       if (!input || typeof input !== 'object') throw new Error('操作参数必须是对象');
       const action = input.action ?? 'status';
       const sessionId = callerSessionId ?? input.sessionId;
+      if(action==='price-audit')return priceAudit(input.currency);
       if(action==='reply-style'){
         if(Object.keys(input).some(k=>!['action','op'].includes(k))||!['read','enable','disable','clear'].includes(input.op))throw Error('Invalid reply style operation');
         if(input.op==='read'){await saveQueue;return styleView(styleState);}
@@ -335,7 +384,7 @@ export async function apply(ctx, config) {
         const identity = assembly.sections.find(section=>section.name==='harness:identity');
         const extra = assembly.sections.find(section=>section.name==='atelier:instructions');
         const client = ctx.clientModules.graph().entries.find(entry=>entry.id==='dsh-atelier-plugin')??null;
-        return {build:'atelier-1.8.0-dev.8',sessionId,registration:promptState.get(sessionId)??null,
+        return {build:'atelier-1.8.0-dev.9',sessionId,registration:promptState.get(sessionId)??null,
           sections:assembly.sections.map(section=>({name:section.name,chars:section.text.length})),
           identity:identity?.text??null,identityMatches:!settings.identityEnabled||identity?.text===settings.identityText,
           extraMatches:extra?.text===settings.extraPrompt,toolCount:assembly.tools.length,
@@ -371,12 +420,12 @@ export async function apply(ctx, config) {
         const last=recentRequests[0];
         const completed=recentRequests.filter(r=>conversationRequest(r,true));
         const lastCompleted=completed.reduce((latest,row)=>!latest||row.endedAt>latest.endedAt?row:latest,null);
-        const speedRecord=completed.find(r=>outputThroughput(r).tokensPerSecond!==null);
+        const speedRecord=lastCompleted;
         const thoughtRecord=completed.find(r=>r.reasoningStartedAt!=null&&r.reasoningEndedAt!=null);
         const state = promptState.get(sessionId);
         const graphEntry = ctx.clientModules.graph().entries.find(entry=>entry.id==='dsh-atelier-plugin');
         const conversationRows=recentRequests.filter(r=>r.purpose==null||r.purpose==='conversation');
-        return {build:'atelier-1.8.0-dev.8',stats,cost:costOf(stats),cache:cacheWindow(conversationRows),live,last:last ? summarize(last) : null,lastCompleted:lastCompleted?summarize(lastCompleted):null,speed:speedRecord?{...outputThroughput(speedRecord),requestId:speedRecord.id,provider:speedRecord.provider,model:speedRecord.model,endedAt:speedRecord.endedAt,scope:'latest-valid-completed-conversation-request'}:null,thought:thoughtRecord?summarize(thoughtRecord):null,storageError,revision,
+        return {build:'atelier-1.8.0-dev.9',stats,cost:costOf(stats),cache:cacheWindow(conversationRows),live,last:last ? summarize(last) : null,lastCompleted:lastCompleted?summarize(lastCompleted):null,speed:speedRecord?{...outputThroughput(speedRecord),requestId:speedRecord.id,provider:speedRecord.provider,model:speedRecord.model,endedAt:speedRecord.endedAt,scope:'latest-completed-conversation-request'}:null,thought:thoughtRecord?summarize(thoughtRecord):null,storageError,revision,
           prompt:{...state,warnings:promptWarnings.get(sessionId)??[]},
           client:graphEntry??null,
           display:{phrases:settings.phrases,rotationSeconds:settings.rotationSeconds,captureEnabled:settings.captureEnabled,chatDynamicLabels:settings.chatDynamicLabels,replyDraftAuto:settings.replyDraftAuto,replyDraftDelaySeconds:settings.replyDraftDelaySeconds}};
@@ -419,8 +468,9 @@ export async function apply(ctx, config) {
     },
   });
   ctx.tools.register({
-    name:'atelier', description:'查看工作台用量、cache与本会话日志，管理设置和模型容量。effort-preview 仅预览所选模型的缺失档位；仅在用户确认准确的渠道、模型和映射后用 effort-apply 写入并核验，不代替上游能力验证。reply-models 只读列出可选草稿模型及 Luna 推荐；reply-options 读取或保存自动草稿与独立模型设置。reply-draft 用草稿模型发起一次 low 短请求（可能收费），仅返回用户回复草稿，不发送消息或修改正常会话模型。日志按需分页。',
-    parameters:{type:'object',properties:{action:{type:'string',enum:['status','settings','save','logs','get','diagnose','display','cache','reply-models','reply-options','reply-draft','models','model-preview','model-apply','effort-preview','effort-apply']},replyOptions:{type:'object',properties:{auto:{type:'boolean'},delaySeconds:{type:'integer',minimum:0,maximum:60},provider:{type:'string',maxLength:200,description:'与 model 同时提供，必须是 reply-models 中的精确渠道 ID；均为空时自动推荐 Luna；省略整对保留当前选择。'},model:{type:'string',maxLength:300,description:'与 provider 同时提供，必须是 reply-models 中该渠道的精确模型 ID。'}},required:['auto','delaySeconds'],dependentRequired:{provider:['model'],model:['provider']},additionalProperties:false,description:'reply-options：省略时读取 {auto,delaySeconds,revision,provider,model,resolved}；更新须传读取的 revision。resolved 是可用的草稿路由或 null。'},automatic:{type:'boolean',description:'reply-draft：true 为自动请求，同会话同来源消息最多尝试一次（失败也计入）；手动请求省略。'},sourceMessageId:{type:'string',minLength:1,description:'reply-draft：可选的最近助手消息 ID；变化时拒绝请求。'},provider:{type:'string',description:'models、model-preview、effort-preview、effort-apply 的精确渠道 ID。'},
+    name:'atelier', description:'查看工作台用量、cache与本会话日志，管理设置和模型容量。price-audit 只读核对已注册模型的价格缺口，不试调模型。effort-preview 仅预览所选模型的缺失档位；仅在用户确认准确的渠道、模型和映射后用 effort-apply 写入并核验，不代替上游能力验证。reply-models 只读列出可选草稿模型及 Luna 推荐；reply-options 读取或保存自动草稿与独立模型设置。reply-draft 用草稿模型发起一次 low 短请求（可能收费），仅返回用户回复草稿，不发送消息或修改正常会话模型。日志按需分页。',
+    parameters:{type:'object',properties:{action:{type:'string',enum:['status','settings','save','logs','get','diagnose','display','cache','price-audit','reply-models','reply-options','reply-draft','models','model-preview','model-apply','effort-preview','effort-apply']},replyOptions:{type:'object',properties:{auto:{type:'boolean'},delaySeconds:{type:'integer',minimum:0,maximum:60},provider:{type:'string',maxLength:200,description:'与 model 同时提供，必须是 reply-models 中的精确渠道 ID；均为空时自动推荐 Luna；省略整对保留当前选择。'},model:{type:'string',maxLength:300,description:'与 provider 同时提供，必须是 reply-models 中该渠道的精确模型 ID。'}},required:['auto','delaySeconds'],dependentRequired:{provider:['model'],model:['provider']},additionalProperties:false,description:'reply-options：省略时读取 {auto,delaySeconds,revision,provider,model,resolved}；更新须传读取的 revision。resolved 是可用的草稿路由或 null。'},automatic:{type:'boolean',description:'reply-draft：true 为自动请求，同会话同来源消息最多尝试一次（失败也计入）；手动请求省略。'},sourceMessageId:{type:'string',minLength:1,description:'reply-draft：可选的最近助手消息 ID；变化时拒绝请求。'},provider:{type:'string',description:'models、model-preview、effort-preview、effort-apply 的精确渠道 ID。'},
+      currency:{type:'string',enum:['USD','CNY'],description:'price-audit：只读核对已注册模型与生效规则，默认当前币种。'},
       modelIds:{type:'array',items:{type:'string',minLength:1},minItems:1,uniqueItems:true,description:'effort-preview：该渠道下明确选中且可补缺的模型 ID。'},
       efforts:{type:'object',minProperties:1,additionalProperties:false,properties:Object.fromEntries(['minimal','low','medium','high','xhigh','max'].map(id=>[id,{type:'string',minLength:1}])),description:'effort-preview：仅提供已核实的思考档位及对应 API 值；不支持 off。'},
       changes:{type:'object',properties:{contextWindow:{type:'integer',minimum:1,maximum:10000000},maxTokens:{type:'integer',minimum:1,maximum:10000000}},additionalProperties:false,description:'model-preview 要覆盖的容量字段，未传字段保持不变。'},previewId:{type:'string',description:'model-apply / effort-apply 使用同类型预览 ID，一次有效，限 5 分钟；effort-apply 需同时提供原渠道。'},sessionId:{type:'string'},id:{type:'string'},view:{type:'string',enum:['json','text','chunks','response']},offset:{type:'integer'},limit:{type:'integer'},revision:{type:'integer'},settings:{type:'object',description:'save 时传完整设置；先用 settings 读取版本。'}},required:['action']},

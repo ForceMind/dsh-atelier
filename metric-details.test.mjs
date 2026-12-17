@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {metricCopy,metricDetail,popoverPosition} from './metric-details.mjs';
+import {outputThroughput} from './ui-format.mjs';
 const t=key=>metricCopy.zh[key]??key;
 const sample={stats:{model:'gpt-example',provider:'provider',contextWindow:1000000,responses:10,attempts:12,turnStartedAt:1000,turnElapsedMs:5000,usage:{inputTokens:100716794,outputTokens:173110,cacheReadTokens:73211008,cacheWriteTokens:100,reasoningTokens:30}},last:{startedAt:1000,endedAt:5000,firstChunkAt:2200,reasoningStartedAt:2200,reasoningEndedAt:3300,usage:{inputTokens:400,outputTokens:50,reasoningTokens:10},price:{known:true,amount:.002,currency:'USD'}},cost:{totals:{USD:123.456},unknown:2,sources:['https://example.com/pricing (2026-10-26)']},running:false,now:9000};
 test('all seven footer cells have substantive read-only detail data',()=>{
@@ -46,6 +47,51 @@ test('cache detail distinguishes missing latest fields and reported-only recent 
 
 test('speed metric popover explains actual output and observed interval',()=>{
   const detail=metricDetail('speed',{last:{throughput:{label:'125.0 tok/s',outputTokens:1250,generationMs:10000}}},t);assert.equal(detail.value,'125.0 tok/s');assert.equal(detail.displayRows.length,3);assert.ok(detail.rows.some(row=>row.value==='1,250'));assert.ok(detail.rows.some(row=>row.value==='10s'));assert.equal(metricDetail('speed',{},t).value,t('metricEmpty'));
+});
+
+test('a buffered completion explains the gap and keeps the raw 502 tokens and 1ms in both locales',()=>{
+  const speed=outputThroughput({firstOutputAt:1000,generationEndedAt:1001,endedAt:2000,state:'stop',usage:{outputTokens:502}});
+  for(const lang of ['zh','en']){
+    const copy=metricCopy[lang];
+    const detail=metricDetail('speed',{last:{throughput:speed}},key=>copy[key]??key);
+    assert.match(detail.value,lang==='zh'?/过短/:/too short/);
+    assert.match(detail.brief,/250/);
+    assert.deepEqual(detail.displayRows.slice(1).map(row=>row.value),['502','1ms']);
+    assert.doesNotMatch(JSON.stringify(detail),/502000/);
+  }
+});
+
+test('missing cache fields never turn into zero hit rates or zero cache fees',()=>{
+  const stats={responses:1,usage:{inputTokens:100,cacheReadTokens:0,cacheWriteTokens:0},usageReported:{inputTokens:1},cacheAccounting:{reported:0,missing:1,read:0,input:100}};
+  const last={cache:{cacheReported:false,ratio:0}};
+  const cache={reported:0,total:1,missing:1,weightedRatio:0,observedRatio:0};
+  const detail=metricDetail('cache',{stats,last,cache},t);
+  assert.equal(detail.value,t('metricUnreported'));
+  assert.ok(detail.displayRows.slice(0,3).every(row=>row.value===t('metricUnreported')));
+  assert.ok(detail.moreRows.every(row=>row.value!=='0.0%'));
+  const cost={totals:{USD:1},components:{USD:{input:1,output:0,cacheRead:0,cacheWrite:0}}};
+  const fees=()=>metricDetail('cost',{stats,cost},t).displayRows.slice(-2).map(row=>row.value);
+  assert.deepEqual(fees(),[t('metricUnreported'),t('metricUnreported')]);
+  stats.usageReported.cacheReadTokens=1;stats.cacheAccounting.reported=1;
+  assert.deepEqual(fees(),['$0',t('metricUnreported')]);
+  assert.ok(metricDetail('cache',{stats},t).rows.some(row=>row.value==='0.0%'));
+});
+
+test('mixed coverage uses the reported-only input denominator in both cache views',()=>{
+  const stats={...sample.stats,cacheAccounting:{reported:1,missing:1,input:100,read:40}};
+  const detail=metricDetail('cache',{stats,cache:{total:2,reported:1,missing:1}},t);
+  assert.equal(detail.displayRows[2].value,'40.0%');
+  assert.equal(detail.moreRows.find(row=>row.label===t('detailCacheRatio')).value,'40.0%');
+});
+
+test('API usage supports a cost estimate, not a bill or a guarantee every response is priced',()=>{
+  for(const lang of ['zh','en']){
+    const tr=key=>metricCopy[lang][key]??key;
+    const detail=metricDetail('cost',sample,tr);
+    assert.match(detail.summary,lang==='zh'?/估算/:/Estimated/);
+    assert.match(detail.rows.find(row=>row.label===tr('detailLastRequest')).value,lang==='zh'?/估算/:/Estimated/);
+    assert.match(metricDetail('cost',{cost:{unknown:1,totals:{}}},tr).value,lang==='zh'?/用量或价格/:/usage or pricing/);
+  }
 });
 
 test('clock retains completed timing while current request changes from waiting to streaming',()=>{

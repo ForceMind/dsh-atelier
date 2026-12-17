@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {cacheUsage,cacheWindow,requestFingerprint,compareFingerprints,cacheDiagnosis} from './cache-diagnostics.mjs';
 const request=messages=>({provider:'p',model:'m',messages,tools:[{name:'t',parameters:{type:'object'}}],reasoningEffort:'high'});
 test('missing cache fields remain unknown while explicit zero is known',()=>{
+  const recent=usage=>cacheWindow([{endedAt:1,startedAt:0,usage}]);
+  assert.equal(recent({inputTokens:100}).observedRatio,null);
+  assert.equal(recent({inputTokens:100,cacheReadTokens:0}).observedRatio,0);
   assert.equal(cacheUsage({inputTokens:1,cacheReadTokens:2,inputIncludesCache:true}).ratio,null);assert.equal(cacheUsage({inputTokens:0,cacheReadTokens:0}).ratio,null);
   assert.equal(cacheUsage({inputTokens:100}).ratio,null);assert.equal(cacheUsage({inputTokens:100,cacheReadTokens:0}).ratio,0);assert.equal(cacheUsage({inputTokens:100,cacheReadTokens:300}).ratio,.75);assert.equal(cacheUsage({inputTokens:400,cacheReadTokens:300,inputIncludesCache:true}).ratio,.75);
 });

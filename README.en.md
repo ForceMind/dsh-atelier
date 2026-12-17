@@ -20,6 +20,8 @@
 
 ## 1.8.0 development branch (DSH 0.3 series, unreleased)
 
+dev.9: Workbench → Settings → API pricing checks the registered catalog in your selected currency. Missing rates and incomplete cache or context pricing are separate. Add rate stages an exact route; save explicitly. Custom rules win over references, including globs. No automatic conversion, model probes or subscription deductions. The footer suppresses speed extrapolation below 250 ms and distinguishes unreported cache reads from zero.
+
 dev.6 keeps rc.2 support and admits compatible 0.3 updates starting at rc.3. The model menu and directory contracts were checked on rc.3; the range does not imply testing on future releases.
 
 The flight track sits above a single row with native model and effort controls. Hover for level names, click or release a drag to select, or use Left/Right to preview and Enter to confirm. The track remembers confirmed choices per provider and model in browser-local storage. Returning to a model, reconnecting and forgetting a choice never select a level automatically.

@@ -99,15 +99,20 @@ window.__ModuleLoader__.load({
       return typeof record.endedAt==='number'&&Number.isFinite(record.endedAt)&&['stop','tool-calls','max-tokens'].includes(record.state);
     }
 
+    // A buffered response can deliver the first delta and final usage in one tick.
+    // Keep that observation for inspection, but do not extrapolate a decoding rate.
+    const minThroughputIntervalMs=250;
     function outputThroughput(record) {
       const missing={tokensPerSecond:null,outputTokens:null,generationMs:null,label:'—',basis:'API output tokens / observed generation interval'};
-      if(!record||record.endedAt==null||!['stop','tool-calls','max-tokens'].includes(record.state))return missing;
+      if(!Number.isFinite(record?.endedAt)||!['stop','tool-calls','max-tokens'].includes(record.state))return missing;
       const tokens=record.usage?.outputTokens;
       const start=record.firstOutputAt??record.reasoningStartedAt??record.firstTextAt;
       const end=record.generationEndedAt??record.endedAt;
-      if(typeof tokens!=='number'||!Number.isFinite(tokens)||tokens<0||typeof start!=='number'||!Number.isFinite(start)||typeof end!=='number'||!Number.isFinite(end)||end<=start)return missing;
-      const generationMs=end-start;const tokensPerSecond=tokens*1000/generationMs;
-      if(!Number.isFinite(tokensPerSecond))return missing;
+      if(!Number.isFinite(tokens)||tokens<0||!Number.isFinite(start)||!Number.isFinite(end)||end<start)return missing;
+      const generationMs=end-start;
+      if(generationMs<minThroughputIntervalMs)return {...missing,outputTokens:tokens,generationMs,reason:'interval-too-short'};
+      const tokensPerSecond=tokens*1000/generationMs;
+      if(!Number.isFinite(generationMs)||!Number.isFinite(tokensPerSecond))return missing;
       return {tokensPerSecond,outputTokens:tokens,generationMs,label:`${tokensPerSecond.toFixed(1)} tok/s`,basis:missing.basis};
     }
 
@@ -115,7 +120,7 @@ window.__ModuleLoader__.load({
       if(!record||record.state!=='streaming'||record.endedAt!=null||record.usage!=null)return null;
       const start=record.firstOutputAt??record.reasoningStartedAt??record.firstTextAt;
       const tokens=record.outputEstimate;
-      if(typeof start!=='number'||!Number.isFinite(start)||typeof now!=='number'||!Number.isFinite(now)||now-start<250||typeof tokens!=='number'||!Number.isFinite(tokens)||tokens<=0)return null;
+      if(!Number.isFinite(start)||!Number.isFinite(now)||now-start<minThroughputIntervalMs||!Number.isFinite(tokens)||tokens<=0)return null;
       const generationMs=now-start,tokensPerSecond=tokens*1000/generationMs;
       return {tokensPerSecond,outputTokens:tokens,generationMs,label:`≈${tokensPerSecond.toFixed(1)} tok/s`,estimated:true,scope:'live-conversation-average',basis:'Observed streamed characters / 3 / seconds since first output; rough estimate, not API token usage'};
     }
@@ -145,7 +150,28 @@ window.__ModuleLoader__.load({
     Object.assign(metricCopy.en,{metricLoading:'Loading',metricEmpty:'No request records yet',metricUnreported:'Not reported by API',metricReadFailed:'Could not load',metricNoTiming:'Timing unavailable',metricNoCompleted:'No completed conversation request yet',metricNoReasoning:'No reasoning stream observed',metricNoSpeed:'No usable speed sample',metricCurrent:'Current conversation request',metricWaiting:'Waiting for first chunk',metricInProgress:'In progress',metricLastCompleted:'Latest completed conversation request; the first chunk need not contain text.'});
     Object.assign(metricCopy.zh,{detailRequestTime:'最近完成 · 请求总用时',detailFirstChunk:'最近完成 · 首段延迟'});
     Object.assign(metricCopy.en,{detailRequestTime:'Last completed · total request time',detailFirstChunk:'Last completed · first-chunk latency'});
+    Object.assign(metricCopy.zh,{
+      speedTooShort:'观测区间过短，无法可靠估算速度',
+      speedTooShortHelp:'从首个输出到用量返回不足 250 毫秒。流片段可能集中到达，因此只显示原始时长与输出量。',
+      speedMissing:'生成中的 ≈ 表示按字符估算的均速；请求完成后改用 API 上报的输出量。',
+      detailCost:'按 API 上报用量和匹配的参考价或自定义单价估算，仅合计可计价的响应。不是余额、实际扣费或渠道账单。',
+      detailSourcesNone:'用量或价格不足，无法估算',
+      detailRequestActual:'按 API 上报用量估算',
+      detailRequestEstimated:'按字符数粗估，不计入会话小计',
+      detailCacheNote:'未上报缓存用量不等于零。若未提供缓存写入有效期，费用按匹配规则的默认写入单价估算。',
+    });
+    Object.assign(metricCopy.en,{
+      speedTooShort:'Interval too short for a reliable rate',
+      speedTooShortHelp:'Less than 250 ms elapsed between first output and usage reporting. Chunks may have arrived together, so only the raw interval and output count are shown.',
+      speedMissing:'≈ marks a live average estimated from characters. Completed requests use API-reported output tokens.',
+      detailCost:'Estimated subtotal for responses with API-reported usage and matching reference or custom rates. Not a balance, actual charge or reseller invoice.',
+      detailSourcesNone:'Insufficient usage or pricing data',
+      detailRequestActual:'Estimated from API-reported usage',
+      detailRequestEstimated:'Character estimate, excluded from session subtotal',
+      detailCacheNote:'Missing cache usage is not zero. If the cache lifetime is unknown, the default write rate of the matched rule is used for the estimate.',
+    });
     const numeric=value=>typeof value==='number'&&Number.isFinite(value)&&value>=0;
+    const reportedCacheRatio=accounting=>accounting?.reported!==0&&accounting?.input>0&&numeric(accounting.read)?accounting.read/accounting.input:null;
     const durationBetween=(start,end)=>numeric(start)&&numeric(end)&&end>=start?end-start:null;
     const moneyList=totals=>Object.entries(totals??{}).filter(([,amount])=>numeric(amount)).map(([currency,amount])=>compactMoney(amount,currency)).join(' + ');
     function reportedMetricUsage(stats,key){
@@ -173,10 +199,12 @@ window.__ModuleLoader__.load({
       const titles={speed:'speed',model:'model',clock:'elapsed',thought:'reasoning',input:'input',output:'output',cache:'cache',cost:'cost'};
       const summaries={speed:'detailSpeed',model:'detailModel',clock:'detailClock',thought:'detailThought',input:'detailInput',output:'detailOutput',cache:'detailCache',cost:'detailCost'};
       let value=missing;
+      let speedTooShort=false;
       if(kind==='speed'){
         const measured=speed??last?.throughput;
-        const speedAbsent=numeric(last?.usage?.outputTokens)?t('metricNoSpeed'):missing;
-        value=numeric(measured?.generationMs)&&numeric(measured?.outputTokens)&&measured.label&&measured.label!=='—'?measured.label:speedAbsent;
+        speedTooShort=measured?.reason==='interval-too-short';
+        const speedAbsent=speedTooShort?t('speedTooShort'):numeric(last?.usage?.outputTokens)?t('metricNoSpeed'):missing;
+        value=!speedTooShort&&numeric(measured?.generationMs)&&numeric(measured?.outputTokens)&&measured.label&&measured.label!=='—'?measured.label:speedAbsent;
         row(measured?.estimated?'speedLiveTokens':'speedTokens',count(measured?.outputTokens??last?.usage?.outputTokens));
         row('speedInterval',time(measured?.generationMs,last?t('metricNoTiming'):missing));
         if(speed?.model)row('model',speed.model);
@@ -205,8 +233,11 @@ window.__ModuleLoader__.load({
       }else if(kind==='cache'){
         const read=reportedMetricUsage(stats,'cacheReadTokens'),write=reportedMetricUsage(stats,'cacheWriteTokens');
         const input=reportedMetricUsage(stats,'inputTokens');
+        // Only cacheAccounting pairs the reported reads with those same responses' inputs.
+        const accounting=stats?.cacheAccounting;
         const total=[input,read,write].every(numeric)?input+read+write:null;
-        value=tokens(read);row('detailCacheWrite',tokens(write));row('detailCacheRatio',total>0?`${(read/total*100).toFixed(1)}%`:read===null?missing:t('detailMissing'));
+        const ratio=accounting?reportedCacheRatio(accounting):total>0?read/total:null;
+        value=tokens(read);row('detailCacheWrite',tokens(write));row('detailCacheRatio',numeric(ratio)?`${(ratio*100).toFixed(1)}%`:read===null?missing:t('detailMissing'));
         notes.push(t('detailCacheNote'));
       }else if(kind==='cost'){
         value=moneyList(cost?.totals)||(cost?.unknown>0?t('detailSourcesNone'):missing);
@@ -219,7 +250,12 @@ window.__ModuleLoader__.load({
       const displayRows=[{label:t(titles[kind]),value},...rows.filter(row=>![t('detailScope'),t('detailSource')].includes(row.label))].slice(0,kind==='clock'?5:4);
       const moreRows=rows.filter(row=>row.label!==t('detailScope')&&!displayRows.includes(row));
       if(kind==='cost'&&cost?.components&&Object.keys(cost.components).length){
-        const breakdown=Object.entries({input:'costInput',output:'costOutput',cacheRead:'costRead',cacheWrite:'costWrite'}).map(([key,label])=>({label:t(label),value:moneyList(Object.fromEntries(Object.entries(cost.components).map(([currency,items])=>[currency,items[key]])))||t('detailMissing')}));
+        const breakdown=Object.entries({input:'costInput',output:'costOutput',cacheRead:'costRead',cacheWrite:'costWrite'}).map(([key,label])=>{
+          const amounts=Object.fromEntries(Object.entries(cost.components).map(([currency,items])=>[currency,items[key]]));
+          const unknownCache=key.startsWith('cache')&&reportedMetricUsage(stats,`${key}Tokens`)===null;
+          if(unknownCache)for(const currency of Object.keys(amounts))if(amounts[currency]===0)delete amounts[currency];
+          return {label:t(label),value:moneyList(amounts)||t(unknownCache?'metricUnreported':'detailMissing')};
+        });
         displayRows.splice(0,displayRows.length,{label:t('cost'),value},...breakdown);if(cost.unknown)displayRows.push({label:t('detailUnknown'),value:count(cost.unknown)});
       }
       if(kind==='cache'&&cache?.total>0){
@@ -227,14 +263,18 @@ window.__ModuleLoader__.load({
         const accounting=stats?.cacheAccounting;
         const coverage=(part,total)=>numeric(part)&&numeric(total)?`${part} / ${total}`:t('detailMissing');
         const ratioAbsent=cache.reported===0?t('metricUnreported'):t('detailMissing');
-        displayRows.splice(0,displayRows.length,{label:t('cacheLast'),value:percent(last?.cache?.ratio,last?.cache?.cacheReported?t('detailMissing'):last?t('metricUnreported'):lastMissing)},{label:t('cacheRecent'),value:percent(cache.weightedRatio,ratioAbsent)},{label:t('cacheLifetime'),value:percent(accounting?.input>0&&numeric(accounting.read)?accounting.read/accounting.input:null,accounting?.reported===0?t('metricUnreported'):t('detailMissing'))},{label:t('cacheMissing'),value:coverage(cache.missing,cache.total)});
+        displayRows.splice(0,displayRows.length,
+          {label:t('cacheLast'),value:percent(last?.cache?.cacheReported===false?null:last?.cache?.ratio,last?.cache?.cacheReported?t('detailMissing'):last?t('metricUnreported'):lastMissing)},
+          {label:t('cacheRecent'),value:percent(cache.reported===0?null:cache.weightedRatio,ratioAbsent)},
+          {label:t('cacheLifetime'),value:percent(reportedCacheRatio(accounting),accounting?.reported===0?t('metricUnreported'):t('detailMissing'))},
+          {label:t('cacheMissing'),value:coverage(cache.missing,cache.total)});
         notes.push(t('cacheDenominator'),t('cacheObservedHelp'));
         moreRows.push({label:t('cacheObserved'),value:percent(cache.reported===0?null:cache.observedRatio,ratioAbsent)},{label:t('cacheCoverage'),value:coverage(accounting?.reported,accounting?.reported+accounting?.missing)});
         for(const detail of rows)if(detail.label!==t('detailScope')&&!moreRows.includes(detail))moreRows.push(detail);
       }
       if(loadState==='stale')notes.push(t('metricReadFailed'));
       const briefKey={speed:'briefSpeed',model:'briefModel',clock:'briefClock',thought:'briefThought',input:'briefInput',output:'briefOutput',cache:'briefCache',cost:'briefCost'}[kind];
-      const brief=t(kind==='speed'&&speed?.estimated?'speedLive':briefKey);
+      const brief=t(speedTooShort?'speedTooShortHelp':kind==='speed'&&speed?.estimated?'speedLive':briefKey);
       return {kind,title:t(titles[kind]),value,summary:t(kind==='speed'&&speed?.estimated?'detailLiveSpeed':summaries[kind]),rows,notes,displayRows,moreRows,brief};
     }
 
@@ -533,6 +573,17 @@ window.__ModuleLoader__.load({
     }
 
     const priceEditorOwn=(value,key)=>Object.prototype.hasOwnProperty.call(value,key);
+    // Never manufacture a free quote. Only create an exact route, and never
+    // replace an in-progress draft, even if it is not yet valid for saving.
+    function stagePriceGap(rows,item,currency){
+      const {provider,model}=item;
+      if(!['USD','CNY'].includes(currency)||![provider,model].every(id=>typeof id==='string'&&id.trim()===id&&id&&!/[\0*\r\n]/u.test(id))||provider.length>200||model.length>300)throw Error('Invalid price target');
+      const index=rows.findIndex(r=>r.provider===provider&&r.model===model&&r.currency===currency);
+      if(index>=0)return {rows,index};
+      if(rows.length>=100)return null;
+      const base=item.rule?.currency===currency?structuredClone(item.rule):{input:'',output:'',requireCacheRates:true};
+      return {rows:[...rows,{...base,provider,model,currency}],index:rows.length};
+    }
     const priceEditorPlain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value)&&(Object.getPrototypeOf(value)===Object.prototype||Object.getPrototypeOf(value)===null);
     const priceEditorNumericKeys=['input','output','cacheRead','cacheWrite','cacheWrite12h'];
     const priceEditorTopKeys=new Set(['provider','model','currency',...priceEditorNumericKeys,'requireCacheRates','longContext','source','checkedAt','label']);
@@ -1151,7 +1202,7 @@ window.__ModuleLoader__.load({
           let stopped=false;let pollTimer;let lastReport=0;
           activity=installChatActivity(ctx.locale,{onDiagnostic:value=>{
             if(stopped||Date.now()-lastReport<5000)return;lastReport=Date.now();
-            call('client-report',{runtime:{...value,build:'atelier-1.8.0-dev.8'}}).catch(error=>console.error('[atelier] client diagnostic:',error));
+            call('client-report',{runtime:{...value,build:'atelier-1.8.0-dev.9'}}).catch(error=>console.error('[atelier] client diagnostic:',error));
           }});
           async function refreshDisplay(){
             try{const display=await call('display');if(!stopped){activity.configure(display);updateSidebar(display);}}catch(error){console.error('[atelier] display settings:',error);}
@@ -1171,7 +1222,7 @@ window.__ModuleLoader__.load({
           const[stop,setStop]=React.useState(null);const hotRef=React.useRef(new Set());hotRef.current=new Set(options.snap?Object.values(summaries??{}).filter(row=>sessionRecency(row,now).hot).map(row=>row.id):[]);
           React.useEffect(()=>observeRecentStops(document,()=>hotRef.current,setStop),[]);
           const result=React.useMemo(()=>recentSessionStyles(Object.values(summaries??{}),now,options,stop),[summaries,now,options,stop]);
-          React.useEffect(()=>{call('client-report',{runtime:{build:'atelier-1.8.0-dev.8',sidebar:{recent:result.recent,hot:result.hot,marks:options.marks,snap:options.snap,mode:result.mode}}}).catch(error=>console.error('[atelier] sidebar diagnostic:',error));},[result.recent,result.hot,options]);
+          React.useEffect(()=>{call('client-report',{runtime:{build:'atelier-1.8.0-dev.9',sidebar:{recent:result.recent,hot:result.hot,marks:options.marks,snap:options.snap,mode:result.mode}}}).catch(error=>console.error('[atelier] sidebar diagnostic:',error));},[result.recent,result.hot,options]);
           return h('style',{'data-atelier-sidebar':'recent-v1'},result.css);
         }
         function ActivityMonitor(props){
@@ -1260,7 +1311,7 @@ window.__ModuleLoader__.load({
             .filter(row=>conversationRequest(row,false)).sort((a,b)=>b.startedAt-a.startedAt)[0]??null):null;
           const liveRecord=running?(liveSpeed?.live??value?.live??[]).filter(row=>conversationRequest(row,false)).sort((a,b)=>b.startedAt-a.startedAt)[0]:null;
           const liveRate=liveOutputThroughput(liveRecord,liveSpeed?liveSpeed.sampledAt+Math.max(0,now-liveSpeed.receivedAt):now);
-          const speed=liveRate?{...liveRate,model:liveRecord.model,provider:liveRecord.provider}:value?.speed??null;
+          const speed=liveRate?{...liveRate,model:liveRecord.model,provider:liveRecord.provider}:liveRecord?null:value?.speed??null;
           const model=stats?.model||last?.model||t('unavailable');const provider=stats?.provider||last?.provider||'—';
           const timing=sessionTiming(stats??{},running,now);
           const elapsed=stats&&(stats.turns!==0||running)?timing.turnMs:null;
@@ -1277,7 +1328,7 @@ window.__ModuleLoader__.load({
           React.useEffect(()=>{setOpened(null);},[props.sessionId]);
           const clickable=kind=>({onClick:openDetails(kind),expanded:opened?.kind===kind,controls:popoverId});
           React.useEffect(()=>{
-            call('client-report',{runtime:{build:'atelier-1.8.0-dev.8',footer:{mode:'metrics-only',iconCount:8,speed:speed?.label??'—',family:modelFamily(model),model,input:compactNumber(usage.inputTokens),output:compactNumber(usage.outputTokens),cache:compactNumber(usage.cacheReadTokens),elapsed:compactDuration(elapsed),cost:costs,animation:modelFamily(model)==='gpt'?'orbital':'model-icon',clickable:true,popoverKind:opened?.kind??'',popoverNative:typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype.showPopover==='function'}}}).catch(error=>console.error('[atelier] footer diagnostic:',error));
+            call('client-report',{runtime:{build:'atelier-1.8.0-dev.9',footer:{mode:'metrics-only',iconCount:8,speed:speed?.label??'—',family:modelFamily(model),model,input:compactNumber(usage.inputTokens),output:compactNumber(usage.outputTokens),cache:compactNumber(usage.cacheReadTokens),elapsed:compactDuration(elapsed),cost:costs,animation:modelFamily(model)==='gpt'?'orbital':'model-icon',clickable:true,popoverKind:opened?.kind??'',popoverNative:typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype.showPopover==='function'}}}).catch(error=>console.error('[atelier] footer diagnostic:',error));
           },[model,usage.inputTokens,usage.outputTokens,usage.cacheReadTokens,running,costs,speed?.label,opened?.kind]);
           return h('div',{className:'atelier atelier-dock','data-atelier-footer':'metrics-only','data-model-family':modelFamily(model)},
             h('button',{type:'button',className:'atelier-cell model','data-metric-tip':`${t('model')}: ${model}`,'aria-label':`${t('model')}: ${model}, ${provider}`,'aria-haspopup':'dialog','aria-expanded':opened?.kind==='model','aria-controls':opened?.kind==='model'?popoverId:undefined,onClick:openDetails('model')},h(ModelGlyph,{model,running}),h('span',{className:'atelier-value'},model),h('span',{className:'atelier-provider'},provider)),
@@ -1285,9 +1336,9 @@ window.__ModuleLoader__.load({
             h(Metric,{kind:'thought',...clickable('thought'),label:t('reasoning'),value:reasoning===null?'—':seconds(reasoning),full:reasoning===null?t('noReasoning'):`${t('reasoning')}: ${seconds(reasoning)}`}),
             h(Metric,{kind:'input',...clickable('input'),label:t('input'),value:number(usage.inputTokens),full:`${t('input')}: ${full(usage.inputTokens)}`}),
             h(Metric,{kind:'output',...clickable('output'),label:t('output'),value:number(usage.outputTokens),full:`${t('output')}: ${full(usage.outputTokens)}`}),
-            h(Metric,{kind:'speed',...clickable('speed'),label:t('speed'),value:speed?.label??'—',full:`${t('speed')}: ${speed?.label??'—'}\n${t(speed?.estimated?'detailLiveSpeed':'detailSpeed')}`}),
+            h(Metric,{kind:'speed',...clickable('speed'),label:t('speed'),value:speed?.label??'—',full:`${t('speed')}: ${speed?.label??'—'}\n${t(speed?.reason==='interval-too-short'?'speedTooShort':speed?.estimated?'detailLiveSpeed':'detailSpeed')}`}),
             h(Metric,{kind:'cache',...clickable('cache'),label:t('cache'),value:number(usage.cacheReadTokens),full:`${t('cache')}: ${full(usage.cacheReadTokens)}`}),
-            h(Metric,{kind:'cost',...clickable('cost'),label:t('cost'),value:`API ${costs}`,full:`${t('cost')}: ${costs}\n${value?.cost?.basis??''}\n${(value?.cost?.sources??[]).join('\n')}${value?.cost?.unknown?`\n${value.cost.unknown} requests have no verified price`:''}`}),
+            h(Metric,{kind:'cost',...clickable('cost'),label:t('cost'),value:`API ${costs}`,full:`${t('cost')}: ${costs}\n${t('briefCost')}${value?.cost?.unknown?`\n${t('detailUnknown')}: ${value.cost.unknown}`:''}`}),
             error&&h('span',{className:'atelier-error',role:'status',title:error},'!'),
             detail&&h(MetricPopover,{key:detail.kind,detail,anchor:opened.anchor,id:popoverId,onClose:closeDetails,t}),
           );
@@ -1353,24 +1404,79 @@ window.__ModuleLoader__.load({
           const [presetId,setPresetId]=React.useState('custom');const [presetName,setPresetName]=React.useState('');
           const [setupStep,setSetupStep]=React.useState(null);const setupChecked=React.useRef(false);
           const [category,setCategory]=React.useState('appearance');const categoryId=React.useId();const [jsonDraft,setJsonDraft]=React.useState(null);const [jsonError,setJsonError]=React.useState('');
-          const copy=t('model')==='模型'?{appearance:'外观',prompts:'提示词',logs:'日志',pricing:'API 计价',draft:'分类切换保留草稿，修改后统一保存。',reference:'预填参考价格',referenceHelp:'已预填人民币与美元两套参考价，选择后随全部设置保存并影响统计和底栏。来自用户提供资料，尚未独立核验，不是实时官方报价；币种之间不自动换算。',custom:'自定义覆盖规则',customHelp:'仅需特殊价格时展开；这些规则覆盖同币种的预填参考价。原有规则不会被自动改写。',period:'DeepSeek 计价场景',peak:'高峰',offpeak:'非高峰',periodHelp:'手动场景，仅切换 DeepSeek 的峰谷价；不按当前时间或节假日自动切换。',bookMissing:'当前参考价表尚未加载，请刷新后重试。',advanced:'高级：JSON 导入／导出',jsonHelp:'JSON 与表格对应同一份规则。修改后须显式应用到草稿，校验失败不会覆盖表格。',apply:'应用 JSON 到草稿',discard:'放弃 JSON 修改',pending:'JSON 有未应用修改，请先应用或放弃再保存。',add:'添加规则',remove:'删除',provider:'渠道',model:'模型',currency:'币种',input:'输入',output:'输出',read:'缓存读取',write:'缓存写入',more:'更多规则选项',write12:'12h 缓存写入',strict:'缓存用量必须配置明确单价',label:'规则备注',source:'价格来源 URL',checked:'核验日期',tier:'长上下文档位',none:'未启用',empty:'尚无自定义覆盖规则，使用预填参考价即可。',units:'单价按每百万 tokens；缓存单价留空表示未配置，币种不自动换算。',applied:'JSON 已应用到表格草稿，尚未保存。'}:{appearance:'Appearance',prompts:'Prompts',logs:'Logs',pricing:'API pricing',draft:'Drafts stay when switching categories. Save all changes together.',reference:'Prefilled reference prices',referenceHelp:'CNY and USD reference tables are prefilled. Save the selected currency and scenario to update statistics and footer. User-supplied, not independently verified or live official tariffs; no exchange conversion.',custom:'Custom override rules',customHelp:'Expand only for special prices. These override prefilled references in the same currency. Existing rules are not silently rewritten.',period:'DeepSeek pricing scenario',peak:'Peak',offpeak:'Off-peak',periodHelp:'Manual DeepSeek peak/off-peak scenario only; no clock or holiday automation.',bookMissing:'Reference table has not loaded. Refresh and try again.',advanced:'Advanced: JSON import / export',jsonHelp:'JSON and the table use the same rule set. Apply edits explicitly; invalid JSON does not replace the table.',apply:'Apply JSON to draft',discard:'Discard JSON edits',pending:'JSON has unapplied edits. Apply or discard before saving.',add:'Add rule',remove:'Delete',provider:'Provider',model:'Model',currency:'Currency',input:'Input',output:'Output',read:'Cache read',write:'Cache write',more:'More rule options',write12:'12h cache write',strict:'Require explicit cache rates',label:'Rule label',source:'Price source URL',checked:'Checked date',tier:'Long-context tier',none:'Disabled',empty:'No custom overrides. Prefilled reference prices are used.',units:'Prices per million tokens. Blank cache rates are unconfigured; no currency conversion.',applied:'JSON applied to the table draft, not saved yet.'};
+          const copy=t('model')==='模型'?{appearance:'外观',prompts:'提示词',logs:'日志',pricing:'API 计价',draft:'分类切换保留草稿，修改后统一保存。',reference:'预填参考价格',referenceHelp:'已预填人民币与美元两套参考价，选择后随全部设置保存并影响统计和底栏。来源包括官方文档快照及用户提供的参考价，不代表实际扣款；币种不自动换算。',custom:'自定义覆盖规则',customHelp:'仅需特殊价格时展开；这些规则覆盖同币种的预填参考价。原有规则不会被自动改写。',period:'DeepSeek 计价场景',peak:'高峰',offpeak:'非高峰',periodHelp:'手动场景，仅切换 DeepSeek 的峰谷价；不按当前时间或节假日自动切换。',bookMissing:'当前参考价表尚未加载，请刷新后重试。',advanced:'高级：JSON 导入／导出',jsonHelp:'JSON 与表格对应同一份规则。修改后须显式应用到草稿，校验失败不会覆盖表格。',apply:'应用 JSON 到草稿',discard:'放弃 JSON 修改',pending:'JSON 有未应用修改，请先应用或放弃再保存。',add:'添加规则',remove:'删除',provider:'渠道',model:'模型',currency:'币种',input:'输入',output:'输出',read:'缓存读取',write:'缓存写入',more:'更多规则选项',write12:'12h 缓存写入',strict:'缓存用量必须配置明确单价',label:'规则备注',source:'价格来源 URL',checked:'核验日期',tier:'长上下文档位',none:'未启用',empty:'尚无自定义覆盖规则，使用预填参考价即可。',units:'单价按每百万 tokens；缓存单价留空表示未配置，币种不自动换算。',applied:'JSON 已应用到表格草稿，尚未保存。'}:{appearance:'Appearance',prompts:'Prompts',logs:'Logs',pricing:'API pricing',draft:'Drafts stay when switching categories. Save all changes together.',reference:'Prefilled reference prices',referenceHelp:'CNY and USD reference tables are prefilled. Save the selected currency and scenario to update statistics and footer. Documentation snapshots and user references; not actual charges. No currency conversion.',custom:'Custom override rules',customHelp:'Expand only for special prices. These override prefilled references in the same currency. Existing rules are not silently rewritten.',period:'DeepSeek pricing scenario',peak:'Peak',offpeak:'Off-peak',periodHelp:'Manual DeepSeek peak/off-peak scenario only; no clock or holiday automation.',bookMissing:'Reference table has not loaded. Refresh and try again.',advanced:'Advanced: JSON import / export',jsonHelp:'JSON and the table use the same rule set. Apply edits explicitly; invalid JSON does not replace the table.',apply:'Apply JSON to draft',discard:'Discard JSON edits',pending:'JSON has unapplied edits. Apply or discard before saving.',add:'Add rule',remove:'Delete',provider:'Provider',model:'Model',currency:'Currency',input:'Input',output:'Output',read:'Cache read',write:'Cache write',more:'More rule options',write12:'12h cache write',strict:'Require explicit cache rates',label:'Rule label',source:'Price source URL',checked:'Checked date',tier:'Long-context tier',none:'Disabled',empty:'No custom overrides. Prefilled reference prices are used.',units:'Prices per million tokens. Blank cache rates are unconfigured; no currency conversion.',applied:'JSON applied to the table draft, not saved yet.'};
           const priceRows=JSON.parse(prices);const jsonPending=jsonDraft!==null;
+          const [audit,setAudit]=React.useState(null),[refreshAudit,setRefreshAudit]=React.useState(0);
+          const customPanel=React.useRef(null),focusRow=React.useRef(null);
+          const [focusSeq,moveFocus]=React.useState(0),[confirmReload,setConfirmReload]=React.useState(false);
+          const dirtyPrices=!!state&&JSON.stringify(priceRows)!==JSON.stringify(state.settings.prices);
+          const say=(zh,en)=>t('model')==='模型'?zh:en;
           const selectedCurrency=state?.settings.priceCurrency??'USD';const selectedPeriod=state?.settings.pricePeriod??'peak';const peakRows=state?.priceBook?.peak?.[selectedCurrency];const referenceRows=peakRows?.flatMap(row=>{const off=state?.priceBook?.offpeak?.[selectedCurrency]?.find(other=>other.model===row.model);return off&&row.model.startsWith('deepseek')?[{...row,scenario:'peak'},{...off,scenario:'offpeak'}]:[row];});
           const showPrice=value=>typeof value==='number'&&Number.isFinite(value)?value.toLocaleString(undefined,{maximumFractionDigits:6}):'—';
+          React.useEffect(()=>{
+            if(!state||category!=='pricing')return;
+            let active=true;setAudit(null);
+            call('price-audit',{currency:selectedCurrency}).then(result=>{
+              if(active)setAudit(result.currency===selectedCurrency&&result.revision===state.revision?result:{stale:true});
+            }).catch(()=>{if(active)setAudit({failedRead:true});});
+            return()=>{active=false;};
+          },[category,selectedCurrency,state?.revision,refreshAudit]);
+          React.useEffect(()=>{
+            if(focusRow.current===null||!customPanel.current)return;
+            const {index,field}=focusRow.current;focusRow.current=null;customPanel.current.open=true;
+            const row=customPanel.current.querySelector(`[data-price-index="${index}"]`);
+            const options=row?.nextElementSibling?.querySelector('details');
+            const tier=field.startsWith('longContext');if(tier&&options)options.open=true;
+            const cell=(tier?options:row)?.querySelector(`[data-rate="${field}"]`)??row?.querySelector('input[type=number]');
+            cell?.focus();cell?.scrollIntoView({block:'nearest'});
+          },[focusSeq]);
+          function editGap(item){
+            if(busy||jsonPending)return;
+            const result=stagePriceGap(priceRows,item,selectedCurrency);
+            if(!result){setError(say('已达 100 条上限，请先整理自定义规则。','Limit of 100 rules reached.'));return;}
+            if(result.rows!==priceRows&&dirtyPrices)return;
+            focusRow.current={index:result.index,field:item.gaps?.[0]??(item.tierHidden?'longContext':'input')};
+            if(result.rows!==priceRows)editPrices(result.rows);
+            moveFocus(n=>n+1);
+            setMessage(say('已定位到自定义草稿。核对单价后保存才会生效。','Review the custom draft and save to apply.'));
+          }
+          function coverage(){
+            const ready=audit?.currency===selectedCurrency&&audit.revision===state.revision&&Array.isArray(audit.rows);
+            const issues=ready?audit.rows.filter(r=>r.status!=='priced').sort((a,b)=>Number(b.status==='missing')-Number(a.status==='missing')):[];
+            return h('section',{className:'atelier-note','data-atelier-price-audit':''},
+              h('div',{className:'atelier-head'},h('strong',null,say('已注册模型 · 价格检查','Registered models · Price check')+' · '+selectedCurrency),
+                h('button',{type:'button',disabled:busy,onClick:()=>setRefreshAudit(n=>n+1)},say('重新检查','Check again'))),
+              h('p',{role:'status'},ready?say(`共 ${audit.rows.length} 个渠道 / 模型组合 · 缺价 ${audit.missing} · 费率不全 ${audit.partial}`,`${audit.rows.length} routes · ${audit.missing} missing · ${audit.partial} partial`):audit?.stale?say('设置已变更，请保留草稿后重新载入。','Settings changed. Preserve your draft before reloading.'):audit?.failedRead?say('模型目录读取失败，请重新检查。','Catalog unavailable. Retry the check.'):say('正在核对…','Checking…')),
+              ready&&h('p',{className:'atelier-muted'},say('按已保存规则检查，未保存的修改不计入。只读目录，不试调模型。','Uses saved rules, not draft edits. No model calls.')),
+              (dirtyPrices||jsonPending)&&h('p',{role:'status'},say('请先保存当前单价修改，再补下一项；已有草稿仍可定位。','Save your edits before adding another rate. Existing drafts remain accessible.')),
+              ready&&(audit.failed.length||audit.skipped)?h('p',{role:'alert'},say('未完整检查：','Incomplete check: ')+audit.failed.join(', ')+say(` · 跳过 ${audit.skipped} 项`,` · ${audit.skipped} skipped`)):null,
+              issues.length>0&&h('div',{style:{maxHeight:'18rem',overflow:'auto'}},issues.map(item=>{
+                const missing=item.status==='missing';
+                const gaps=(item.gaps??[]).map(field=>(field.startsWith('longContext.')?copy.tier+' ':'')+copy[priceFieldNames[field.split('.').at(-1)]]);
+                if(item.tierHidden)gaps.push(say('自定义价未分长短档','Custom rate lacks long tier'));
+                const reason=missing?say('未配置单价','No price'):say('缺少：','Missing: ')+gaps.join(' / ');
+                const key=JSON.stringify([item.provider,item.model]);
+                const exists=priceRows.some(r=>r.currency===selectedCurrency&&r.provider===item.provider&&r.model===item.model);
+                const label=exists?say('定位草稿','Find draft'):say('补价','Add rate');
+                return h('div',{className:'atelier-row',key,style:{paddingBlock:'6px',flexWrap:'wrap'}},
+                  h('div',{style:{flex:'1 1 14rem',overflowWrap:'anywhere'}},h('strong',null,item.model),h('div',{className:'atelier-muted'},item.provider+' · '+reason)),
+                  h('button',{type:'button',disabled:busy||jsonPending||(!exists&&dirtyPrices),onClick:()=>editGap(item),'aria-label':`${label} · ${item.provider} / ${item.model}`},label));
+              })));
+          }
           const referenceTable=()=>Array.isArray(referenceRows)?h('div',{className:'atelier-price-scroll atelier-price-book','data-price-currency':selectedCurrency,'data-price-period':selectedPeriod},h('table',{className:'atelier-price-table'},h('thead',null,h('tr',null,[copy.model,copy.currency,copy.input,copy.read,copy.output].map((label,index)=>h('th',{key:index,scope:'col'},label)))),h('tbody',null,referenceRows.map((row,index)=>h('tr',{key:`${row.model}-${index}`},h('td',null,row.model,row.scenario?` · ${copy[row.scenario]}${selectedPeriod===row.scenario?' ✓':''}`:''),h('td',null,row.currency??selectedCurrency),...['input','cacheRead','output'].map(key=>h('td',{key},showPrice(row[key])))))))):h('p',{role:'status',className:'atelier-muted'},copy.bookMissing);
-          function editPrices(rows){setPrices(JSON.stringify(rows,null,2));setError('');}
+          function editPrices(rows){setPrices(JSON.stringify(rows,null,2));setError('');setMessage('');setConfirmReload(false);}
           function applyJson(){try{editPrices(parsePriceDraft(jsonDraft??prices));setJsonDraft(null);setJsonError('');setMessage(copy.applied);}catch(error){setJsonError(error.message);}}
           const panel=(key,...children)=>h('section',{key,id:`${categoryId}-${key}-panel`,role:'tabpanel','aria-labelledby':`${categoryId}-${key}-tab`,hidden:category!==key,className:'atelier-settings-panel'},...children);
           const priceFieldNames={provider:'provider',model:'model',currency:'currency',input:'input',output:'output',cacheRead:'read',cacheWrite:'write',cacheWrite12h:'write12'};
           const patchPrice=(index,key,value)=>editPrices(patchPriceRule(priceRows,index,key,value));
-          const rateField=(row,index,key,tier=false)=>h('input',{type:'number',min:0,max:1000000,step:'any',disabled:busy||jsonPending,value:(tier?row.longContext:row)?.[key]??'','aria-label':`${copy[priceFieldNames[key]]} · ${row.model||index+1}${tier?' · '+copy.tier:''}`,onChange:event=>{const raw=event.target.value;const value=raw===''?(['input','output'].includes(key)?'':undefined):Number(raw);if(tier){const next={...row.longContext};if(value===undefined)delete next[key];else next[key]=value;patchPrice(index,'longContext',next);}else patchPrice(index,key,value);}});
-          const priceTable=()=>h(React.Fragment,null,priceRows.length?h('div',{className:'atelier-price-scroll'},h('table',{className:'atelier-price-table'},h('thead',null,h('tr',null,[copy.provider,copy.model,copy.currency,copy.input,copy.output,copy.read,copy.write,''].map((label,index)=>h('th',{key:index,scope:'col'},label)))),h('tbody',null,priceRows.map((row,index)=>h(React.Fragment,{key:index},h('tr',null,
+          const rateField=(row,index,key,tier=false)=>h('input',{'data-rate':tier?'longContext.'+key:key,type:'number',min:0,max:1000000,step:'any',disabled:busy||jsonPending,value:(tier?row.longContext:row)?.[key]??'','aria-label':`${copy[priceFieldNames[key]]} · ${row.model||index+1}${tier?' · '+copy.tier:''}`,onChange:event=>{const raw=event.target.value;const value=raw===''?(['input','output'].includes(key)?'':undefined):Number(raw);if(tier){const next={...row.longContext};if(value===undefined)delete next[key];else next[key]=value;patchPrice(index,'longContext',next);}else patchPrice(index,key,value);}});
+          const priceTable=()=>h(React.Fragment,null,priceRows.length?h('div',{className:'atelier-price-scroll'},h('table',{className:'atelier-price-table'},h('thead',null,h('tr',null,[copy.provider,copy.model,copy.currency,copy.input,copy.output,copy.read,copy.write,''].map((label,index)=>h('th',{key:index,scope:'col'},label)))),h('tbody',null,priceRows.map((row,index)=>h(React.Fragment,{key:index},h('tr',{'data-price-index':index},
             ...['provider','model','currency'].map(key=>h('td',{key},h('input',{type:'text',maxLength:key==='currency'?3:key==='provider'?200:300,disabled:busy||jsonPending,value:row[key]??'','aria-label':`${copy[key]} ${index+1}`,onChange:event=>patchPrice(index,key,key==='currency'?event.target.value.toUpperCase():event.target.value)}))),
             ...['input','output','cacheRead','cacheWrite'].map(key=>h('td',{key},rateField(row,index,key))),h('td',null,h('button',{type:'button',disabled:busy||jsonPending,'aria-label':`${copy.remove} ${row.model||index+1}`,onClick:()=>editPrices(priceRows.filter((_,at)=>at!==index))},copy.remove))),
             h('tr',{className:'atelier-price-extra'},h('td',{colSpan:8},h('details',null,h('summary',null,`${copy.more}${row.longContext?' · '+copy.tier:''}${row.label?' · '+row.label:''}`),h('div',{className:'atelier-price-options'},
               h('label',null,h('input',{type:'checkbox',disabled:busy||jsonPending,checked:row.requireCacheRates===true,onChange:event=>patchPrice(index,'requireCacheRates',event.target.checked)}),copy.strict),h('label',null,copy.write12,rateField(row,index,'cacheWrite12h')),
               ...[['label','label',300],['source','source',2048],['checkedAt','checked',300]].map(([key,label,maxLength])=>h('label',{key},copy[label],h('input',{type:'text',maxLength,disabled:busy||jsonPending,value:row[key]??'',onChange:event=>patchPrice(index,key,event.target.value||undefined)}))),
-              h('label',null,copy.tier,h('select',{disabled:busy||jsonPending,value:row.longContext?.threshold??'',onChange:event=>patchPrice(index,'longContext',event.target.value?{...row.longContext,threshold:Number(event.target.value),input:row.longContext?.input??row.input??0,output:row.longContext?.output??row.output??0}:undefined)},h('option',{value:''},copy.none),[100000,272000].map(value=>h('option',{key:value,value},`> ${value.toLocaleString()} tokens`)))),
+              h('label',null,copy.tier,h('select',{'data-rate':'longContext',disabled:busy||jsonPending,value:row.longContext?.threshold??'',onChange:event=>patchPrice(index,'longContext',event.target.value?{...row.longContext,threshold:Number(event.target.value),input:row.longContext?.input??row.input??0,output:row.longContext?.output??row.output??0}:undefined)},h('option',{value:''},copy.none),[100000,272000].map(value=>h('option',{key:value,value},`> ${value.toLocaleString()} tokens`)))),
               row.longContext&&h('div',{className:'atelier-price-tier'},['input','output','cacheRead','cacheWrite','cacheWrite12h'].map(key=>h('label',{key},copy[priceFieldNames[key]],rateField(row,index,key,true))))
             ))))
           ))))):h('p',{className:'atelier-muted'},copy.empty),h('div',{className:'atelier-row'},h('button',{type:'button',disabled:busy||jsonPending||priceRows.length>=100,onClick:()=>editPrices([...priceRows,{provider:'',model:'',currency:state.settings.priceCurrency??'USD',input:0,output:0}])},copy.add),h('small',{className:'atelier-muted'},`${priceRows.length}/100 · ${copy.units}`)));
@@ -1386,7 +1492,7 @@ window.__ModuleLoader__.load({
             setState(old=>({...old,settings:{...old.settings,promptLibrary:[...(old.settings.promptLibrary??[]),row]},promptLibrary:[...(old.promptLibrary??[]),{...row,builtin:false}]}));setPresetId(row.id);setPresetName('');setError('');setMessage(t('presetStored'));
           }
           function deletePreset(){if(!state.promptLibrary?.some(row=>row.id===presetId&&!row.builtin))return;setState(old=>({...old,settings:{...old.settings,promptLibrary:old.settings.promptLibrary.filter(row=>row.id!==presetId)},promptLibrary:old.promptLibrary.filter(row=>row.id!==presetId)}));setPresetId('custom');setMessage(t('presetDeleted'));}
-          async function save(event){event.preventDefault();if(jsonPending){setCategory('pricing');setError(copy.pending);return;}setBusy(true);setMessage('');try{const value=await call('save',{revision:state.revision,settings:{...state.settings,phrases:phrases.split('\n').map(v=>v.trim()).filter(Boolean),prices:parsePriceDraft(prices)}});setState(previous=>({...previous,...value}));setPresetId(value.selectedPrompt??'custom');setMessage(t('saved'));setError('');}catch(e){setError(e.message);}finally{setBusy(false);}}
+          async function save(event){event.preventDefault();if(jsonPending){setCategory('pricing');setError(copy.pending);return;}setBusy(true);setMessage('');try{const value=await call('save',{revision:state.revision,settings:{...state.settings,phrases:phrases.split('\n').map(v=>v.trim()).filter(Boolean),prices:parsePriceDraft(prices)}});setState(previous=>({...previous,...value}));setPrices(JSON.stringify(value.settings.prices,null,2));setConfirmReload(false);setPresetId(value.selectedPrompt??'custom');setMessage(t('saved'));setError('');}catch(e){setError(e.message);}finally{setBusy(false);}}
 
           async function finishSetup(){if(jsonPending){setCategory('pricing');setError(copy.pending);return;}setBusy(true);try{const value=await call('save',{revision:state.revision,settings:{...state.settings,onboardingCompleted:true,phrases:phrases.split('\n').map(value=>value.trim()).filter(Boolean),prices:parsePriceDraft(prices)}});setState(previous=>({...previous,...value}));setSetupStep(null);setMessage(t('saved'));setError('');}catch(error){setError(error.message);}finally{setBusy(false);}}
           const field=(key,label,rows=3)=>h('div',{key},h('label',{htmlFor:`atelier-${key}`},t(label)),h('textarea',{id:`atelier-${key}`,value:state.settings[key],rows,onChange:e=>patch(key,e.target.value)}));
@@ -1409,10 +1515,14 @@ window.__ModuleLoader__.load({
             toggle('chatDynamicLabels','chatDynamic'),h('p',{className:'atelier-muted'},t('chatDynamicHelp')),h('div',{className:'atelier-row'},h('label',null,t('rotation'),h('input',{type:'number',min:1,max:60,value:state.settings.rotationSeconds,onChange:event=>patch('rotationSeconds',Number(event.target.value))}))),h('details',{className:'atelier-settings-details'},h('summary',null,t('phrases')),h('label',{htmlFor:'atelier-phrases'},t('phrases')),h('textarea',{id:'atelier-phrases',value:phrases,rows:5,onChange:e=>setPhrases(e.target.value)}))),
             panel('logs',h('h3',null,t('logs')),toggle('captureEnabled','capture'),h('p',{className:'atelier-muted'},t('privacy')),
             h('div',{className:'atelier-row'},[['retentionDays','retention',1,365],['maxLogMB','quota',1,4096]].map(([key,label,min,max])=>h('div',{key},h('label',{htmlFor:`atelier-${key}`},t(label)),h('input',{id:`atelier-${key}`,type:'number',min,max,value:state.settings[key],onChange:e=>patch(key,Number(e.target.value))}))))),
-            panel('pricing',h('h3',null,copy.pricing),h('div',{className:'atelier-row atelier-price-selection'},h('label',null,copy.currency,h('select',{'aria-label':copy.currency,value:selectedCurrency,disabled:busy,onChange:event=>patch('priceCurrency',event.target.value)},h('option',{value:'USD'},'USD · $'),h('option',{value:'CNY'},'CNY · ¥')))),h('p',{className:'atelier-muted'},copy.referenceHelp),h('p',{className:'atelier-muted'},`${t('model')==='模型'?'DeepSeek 高峰／非高峰同时列出；当前估算使用：':'Both DeepSeek rates are listed; estimate uses: '}${copy[selectedPeriod]}。`),h('h3',null,copy.reference),referenceTable(),h('p',{className:'atelier-muted'},copy.units),
-              h('details',{className:'atelier-settings-details atelier-price-custom'},h('summary',null,`${copy.custom} · ${priceRows.length}`),h('p',{className:'atelier-muted'},copy.customHelp),h('p',{className:'atelier-muted'},t('priceHelp')),jsonPending&&h('p',{role:'status',className:'atelier-error'},copy.pending),priceTable(),h('details',{className:'atelier-settings-details atelier-price-json'},h('summary',null,copy.advanced),h('p',{className:'atelier-muted'},copy.jsonHelp),h('label',{htmlFor:'atelier-prices'},copy.advanced),h('textarea',{id:'atelier-prices',className:'code',value:jsonDraft??prices,rows:12,disabled:busy,onChange:event=>{setJsonDraft(event.target.value);setJsonError('');}}),jsonError&&h('p',{role:'alert',className:'atelier-error'},jsonError),h('div',{className:'atelier-row'},h('button',{type:'button',disabled:busy||!jsonPending,onClick:applyJson},copy.apply),h('button',{type:'button',disabled:busy||!jsonPending,onClick:()=>{setJsonDraft(null);setJsonError('');}},copy.discard))))),
-            h('div',{className:'atelier-row'},h('button',{type:'submit',disabled:busy||jsonPending},t(busy?'saving':'save')),h('button',{type:'button',onClick:load,disabled:busy},t('refresh'))),
-          ));
+            panel('pricing',h('h3',null,copy.pricing),h('div',{className:'atelier-row atelier-price-selection'},h('label',null,copy.currency,h('select',{'aria-label':copy.currency,value:selectedCurrency,disabled:busy,onChange:event=>patch('priceCurrency',event.target.value)},h('option',{value:'USD'},'USD · $'),h('option',{value:'CNY'},'CNY · ¥')))),h('p',{className:'atelier-muted'},copy.referenceHelp),h('p',{className:'atelier-muted'},`${t('model')==='模型'?'DeepSeek 高峰／非高峰同时列出；当前估算使用：':'Both DeepSeek rates are listed; estimate uses: '}${copy[selectedPeriod]}。`),coverage(),h('h3',null,copy.reference),referenceTable(),h('p',{className:'atelier-muted'},copy.units),
+              h('details',{ref:customPanel,className:'atelier-settings-details atelier-price-custom'},h('summary',null,`${copy.custom} · ${priceRows.length}`),h('p',{className:'atelier-muted'},copy.customHelp),h('p',{className:'atelier-muted'},t('priceHelp')),jsonPending&&h('p',{role:'status',className:'atelier-error'},copy.pending),priceTable(),h('details',{className:'atelier-settings-details atelier-price-json'},h('summary',null,copy.advanced),h('p',{className:'atelier-muted'},copy.jsonHelp),h('label',{htmlFor:'atelier-prices'},copy.advanced),h('textarea',{id:'atelier-prices',className:'code',value:jsonDraft??prices,rows:12,disabled:busy,onChange:event=>{setJsonDraft(event.target.value);setJsonError('');}}),jsonError&&h('p',{role:'alert',className:'atelier-error'},jsonError),h('div',{className:'atelier-row'},h('button',{type:'button',disabled:busy||!jsonPending,onClick:applyJson},copy.apply),h('button',{type:'button',disabled:busy||!jsonPending,onClick:()=>{setJsonDraft(null);setJsonError('');}},copy.discard))))),
+            error&&h('p',{className:'atelier-error'},error),
+            h('div',{className:'atelier-row'},h('button',{type:'submit',disabled:busy||jsonPending},t(busy?'saving':'save')),h('button',{type:'button',onClick:()=>setConfirmReload(true),disabled:busy},t('refresh'))),
+            confirmReload&&h('div',{className:'atelier-row'},say('重新载入会丢弃所有未保存的设置。','Reloading discards all unsaved settings.'),
+              h('button',{type:'button',disabled:busy,onClick:()=>setConfirmReload(false)},say('保留草稿','Keep draft')),
+              h('button',{type:'button',disabled:busy,onClick:async()=>{setBusy(true);setConfirmReload(false);setMessage('');try{await load();setRefreshAudit(n=>n+1);}finally{setBusy(false);}}},say('丢弃并载入','Discard and reload'))),
+          ),!state&&error&&h('button',{type:'button',onClick:load},t('refresh')));
         }
         const pageTabs=new Map();
         function Page(props) {

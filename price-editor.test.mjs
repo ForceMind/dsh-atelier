@@ -1,12 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parsePriceDraft,patchPriceRule,appendPriceRules} from './price-editor.mjs';
+import {parsePriceDraft,patchPriceRule,appendPriceRules,stagePriceGap} from './price-editor.mjs';
 import {readFile} from 'node:fs/promises';
 import {validateSettings} from './core.mjs';
 const rule={provider:'channel',model:'model',currency:'USD',input:1,output:2,cacheRead:.1,cacheWrite:.2,cacheWrite12h:.3,requireCacheRates:true,longContext:{threshold:272000,input:2,output:4,cacheRead:.2,cacheWrite:.4,cacheWrite12h:.6},source:'https://example.com/price',checkedAt:'2026-10-27',label:'manual reference'};
 test('price draft accepts exact core price schema including optional tier and provenance',()=>{
   const rows=parsePriceDraft(JSON.stringify([rule]));assert.deepEqual(rows,[rule]);assert.deepEqual(validateSettings({prices:rows}).prices,rows);
   for(const threshold of [100000,272000]){const row={...rule,longContext:{...rule.longContext,threshold}};assert.deepEqual(parsePriceDraft(JSON.stringify([row])),validateSettings({prices:[row]}).prices);}
+});
+test('staging an audit gap is exact, non-destructive and never saves a blank as free',()=>{
+  const route={provider:'channel',model:'model'},a=stagePriceGap([rule],route,'CNY');
+  assert.equal(a.index,1);assert.equal(a.rows[0],rule);assert.equal(a.rows[1].currency,'CNY');
+  assert.throws(()=>parsePriceDraft(JSON.stringify(a.rows)));assert.equal(stagePriceGap(a.rows,route,'CNY').rows,a.rows);
+  const copy=stagePriceGap([],{...route,rule:{...rule,provider:'*'}},'USD');
+  assert.deepEqual(copy.rows,[rule]);assert.notEqual(copy.rows[0].longContext,rule.longContext);
+  assert.throws(()=>stagePriceGap([],{...route,model:'foo*'},'USD'));
+  assert.equal(stagePriceGap(Array(100).fill(rule),route,'CNY'),null);
 });
 test('invalid advanced JSON cannot produce a replacement and original rows stay intact',()=>{
   const before=structuredClone(rule);for(const text of ['{','{}','[null]',JSON.stringify([{...rule,input:''}]),JSON.stringify([{...rule,cacheRead:null}]),JSON.stringify([{...rule,provider:' prefix*'}]),JSON.stringify([{...rule,longContext:{threshold:1,input:1,output:2}}]),JSON.stringify([{...rule,unknown:1}])])assert.throws(()=>parsePriceDraft(text));assert.deepEqual(rule,before);

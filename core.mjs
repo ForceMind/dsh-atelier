@@ -249,23 +249,25 @@ function addUsage(left, right) {
   return result;
 }
 function matches(pattern, value) {
-  const expression = pattern.split('*').map(piece => piece.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
-  return new RegExp(`^${expression}$`).test(value);
+  if(!pattern.includes('*'))return pattern===value;
+  // Literal segments, anchored at both ends, no regex backtracking.
+  const pieces=pattern.split('*'),first=pieces.shift(),last=pieces.pop();
+  if(!value.startsWith(first)||!value.endsWith(last))return false;
+  let pos=first.length;
+  for(const piece of pieces){
+    if(!piece)continue;
+    const at=value.indexOf(piece,pos);if(at<0)return false;
+    pos=at+piece.length;
+  }
+  return pos<=value.length-last.length;
 }
 const unknownPrice = source => ({ amount: null, currency: null, known: false, source });
-/**
- * Price rules: {provider,model,currency,input,output,cacheRead?,cacheWrite?}, per million tokens.
- * Exact provider takes precedence before exact model. Model * is a glob; provider * is fallback.
- * DSH buckets are disjoint by default. Explicit inputIncludesCache:true opts into inclusive input.
- * Cache read/write replace normal input charges, missing cache rates fall back to input rate.
- * reasoningTokens is already included in outputTokens and never charged a second time.
- */
-export function priceUsage(usage, provider, model, prices = []) {
-  if (!plain(usage) || !COUNTS.some(key => own(usage, key))) return unknownPrice('missing-usage');
-  if (!validUsage(usage)) return unknownPrice('invalid-usage');
-  if (typeof provider !== 'string' || typeof model !== 'string' || !Array.isArray(prices)) return unknownPrice('unknown');
+// Shared by pricing and the read-only coverage check. A user override wins
+// before specificity so adding a catalog model never changes a saved glob.
+export function matchPriceRule(provider,model,prices){
   const candidates = [];
   for (let index = 0; index < prices.length; index += 1) {
+    if(index===prices.customCount&&candidates.length)break;
     let rule;
     try { rule = validatePrice(prices[index], index); } catch { continue; }
     if (rule.provider !== '*' && rule.provider !== provider) continue;
@@ -275,8 +277,18 @@ export function priceUsage(usage, provider, model, prices = []) {
       specificity: rule.model.replace(/\*/g, '').length });
   }
   candidates.sort((a, b) => b.providerRank - a.providerRank || b.modelRank - a.modelRank || b.specificity - a.specificity || a.index - b.index);
-  if (!candidates.length) return unknownPrice('unknown');
-  const { rule } = candidates[0];
+  const first=candidates[0];
+  return first?{rule:first.rule,custom:first.index<prices.customCount}:null;
+}
+/** Per million tokens. DSH buckets are disjoint unless inputIncludesCache.
+ * Missing cache rates fall back to input unless strict; reasoning is part of output. */
+export function priceUsage(usage, provider, model, prices = []) {
+  if (!plain(usage) || !COUNTS.some(key => own(usage, key))) return unknownPrice('missing-usage');
+  if (!validUsage(usage)) return unknownPrice('invalid-usage');
+  if (typeof provider !== 'string' || typeof model !== 'string' || !Array.isArray(prices)) return unknownPrice('unknown');
+  const match=matchPriceRule(provider,model,prices);
+  if (!match) return unknownPrice('unknown');
+  const {rule}=match;
   const counts = normalizeUsage(usage);
   const contextTokens=validCount(usage.pricingContextTokens)?usage.pricingContextTokens:counts.inputTokens+counts.cacheReadTokens+counts.cacheWriteTokens;
   const rates=rule.longContext&&contextTokens>rule.longContext.threshold?rule.longContext:rule;

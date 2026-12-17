@@ -35,15 +35,20 @@ export function conversationRequest(record,finished){
   return typeof record.endedAt==='number'&&Number.isFinite(record.endedAt)&&['stop','tool-calls','max-tokens'].includes(record.state);
 }
 
+// A buffered response can deliver the first delta and final usage in one tick.
+// Keep that observation for inspection, but do not extrapolate a decoding rate.
+const minThroughputIntervalMs=250;
 export function outputThroughput(record) {
   const missing={tokensPerSecond:null,outputTokens:null,generationMs:null,label:'—',basis:'API output tokens / observed generation interval'};
-  if(!record||record.endedAt==null||!['stop','tool-calls','max-tokens'].includes(record.state))return missing;
+  if(!Number.isFinite(record?.endedAt)||!['stop','tool-calls','max-tokens'].includes(record.state))return missing;
   const tokens=record.usage?.outputTokens;
   const start=record.firstOutputAt??record.reasoningStartedAt??record.firstTextAt;
   const end=record.generationEndedAt??record.endedAt;
-  if(typeof tokens!=='number'||!Number.isFinite(tokens)||tokens<0||typeof start!=='number'||!Number.isFinite(start)||typeof end!=='number'||!Number.isFinite(end)||end<=start)return missing;
-  const generationMs=end-start;const tokensPerSecond=tokens*1000/generationMs;
-  if(!Number.isFinite(tokensPerSecond))return missing;
+  if(!Number.isFinite(tokens)||tokens<0||!Number.isFinite(start)||!Number.isFinite(end)||end<start)return missing;
+  const generationMs=end-start;
+  if(generationMs<minThroughputIntervalMs)return {...missing,outputTokens:tokens,generationMs,reason:'interval-too-short'};
+  const tokensPerSecond=tokens*1000/generationMs;
+  if(!Number.isFinite(generationMs)||!Number.isFinite(tokensPerSecond))return missing;
   return {tokensPerSecond,outputTokens:tokens,generationMs,label:`${tokensPerSecond.toFixed(1)} tok/s`,basis:missing.basis};
 }
 
@@ -51,7 +56,7 @@ export function liveOutputThroughput(record,now=Date.now()) {
   if(!record||record.state!=='streaming'||record.endedAt!=null||record.usage!=null)return null;
   const start=record.firstOutputAt??record.reasoningStartedAt??record.firstTextAt;
   const tokens=record.outputEstimate;
-  if(typeof start!=='number'||!Number.isFinite(start)||typeof now!=='number'||!Number.isFinite(now)||now-start<250||typeof tokens!=='number'||!Number.isFinite(tokens)||tokens<=0)return null;
+  if(!Number.isFinite(start)||!Number.isFinite(now)||now-start<minThroughputIntervalMs||!Number.isFinite(tokens)||tokens<=0)return null;
   const generationMs=now-start,tokensPerSecond=tokens*1000/generationMs;
   return {tokensPerSecond,outputTokens:tokens,generationMs,label:`≈${tokensPerSecond.toFixed(1)} tok/s`,estimated:true,scope:'live-conversation-average',basis:'Observed streamed characters / 3 / seconds since first output; rough estimate, not API token usage'};
 }

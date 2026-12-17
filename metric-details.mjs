@@ -8,7 +8,28 @@ Object.assign(metricCopy.zh,{metricLoading:'正在读取',metricEmpty:'暂无请
 Object.assign(metricCopy.en,{metricLoading:'Loading',metricEmpty:'No request records yet',metricUnreported:'Not reported by API',metricReadFailed:'Could not load',metricNoTiming:'Timing unavailable',metricNoCompleted:'No completed conversation request yet',metricNoReasoning:'No reasoning stream observed',metricNoSpeed:'No usable speed sample',metricCurrent:'Current conversation request',metricWaiting:'Waiting for first chunk',metricInProgress:'In progress',metricLastCompleted:'Latest completed conversation request; the first chunk need not contain text.'});
 Object.assign(metricCopy.zh,{detailRequestTime:'最近完成 · 请求总用时',detailFirstChunk:'最近完成 · 首段延迟'});
 Object.assign(metricCopy.en,{detailRequestTime:'Last completed · total request time',detailFirstChunk:'Last completed · first-chunk latency'});
+Object.assign(metricCopy.zh,{
+  speedTooShort:'观测区间过短，无法可靠估算速度',
+  speedTooShortHelp:'从首个输出到用量返回不足 250 毫秒。流片段可能集中到达，因此只显示原始时长与输出量。',
+  speedMissing:'生成中的 ≈ 表示按字符估算的均速；请求完成后改用 API 上报的输出量。',
+  detailCost:'按 API 上报用量和匹配的参考价或自定义单价估算，仅合计可计价的响应。不是余额、实际扣费或渠道账单。',
+  detailSourcesNone:'用量或价格不足，无法估算',
+  detailRequestActual:'按 API 上报用量估算',
+  detailRequestEstimated:'按字符数粗估，不计入会话小计',
+  detailCacheNote:'未上报缓存用量不等于零。若未提供缓存写入有效期，费用按匹配规则的默认写入单价估算。',
+});
+Object.assign(metricCopy.en,{
+  speedTooShort:'Interval too short for a reliable rate',
+  speedTooShortHelp:'Less than 250 ms elapsed between first output and usage reporting. Chunks may have arrived together, so only the raw interval and output count are shown.',
+  speedMissing:'≈ marks a live average estimated from characters. Completed requests use API-reported output tokens.',
+  detailCost:'Estimated subtotal for responses with API-reported usage and matching reference or custom rates. Not a balance, actual charge or reseller invoice.',
+  detailSourcesNone:'Insufficient usage or pricing data',
+  detailRequestActual:'Estimated from API-reported usage',
+  detailRequestEstimated:'Character estimate, excluded from session subtotal',
+  detailCacheNote:'Missing cache usage is not zero. If the cache lifetime is unknown, the default write rate of the matched rule is used for the estimate.',
+});
 const numeric=value=>typeof value==='number'&&Number.isFinite(value)&&value>=0;
+const reportedCacheRatio=accounting=>accounting?.reported!==0&&accounting?.input>0&&numeric(accounting.read)?accounting.read/accounting.input:null;
 const durationBetween=(start,end)=>numeric(start)&&numeric(end)&&end>=start?end-start:null;
 const moneyList=totals=>Object.entries(totals??{}).filter(([,amount])=>numeric(amount)).map(([currency,amount])=>compactMoney(amount,currency)).join(' + ');
 export function reportedMetricUsage(stats,key){
@@ -36,10 +57,12 @@ export function metricDetail(kind,{stats=null,last=null,current=null,speed=null,
   const titles={speed:'speed',model:'model',clock:'elapsed',thought:'reasoning',input:'input',output:'output',cache:'cache',cost:'cost'};
   const summaries={speed:'detailSpeed',model:'detailModel',clock:'detailClock',thought:'detailThought',input:'detailInput',output:'detailOutput',cache:'detailCache',cost:'detailCost'};
   let value=missing;
+  let speedTooShort=false;
   if(kind==='speed'){
     const measured=speed??last?.throughput;
-    const speedAbsent=numeric(last?.usage?.outputTokens)?t('metricNoSpeed'):missing;
-    value=numeric(measured?.generationMs)&&numeric(measured?.outputTokens)&&measured.label&&measured.label!=='—'?measured.label:speedAbsent;
+    speedTooShort=measured?.reason==='interval-too-short';
+    const speedAbsent=speedTooShort?t('speedTooShort'):numeric(last?.usage?.outputTokens)?t('metricNoSpeed'):missing;
+    value=!speedTooShort&&numeric(measured?.generationMs)&&numeric(measured?.outputTokens)&&measured.label&&measured.label!=='—'?measured.label:speedAbsent;
     row(measured?.estimated?'speedLiveTokens':'speedTokens',count(measured?.outputTokens??last?.usage?.outputTokens));
     row('speedInterval',time(measured?.generationMs,last?t('metricNoTiming'):missing));
     if(speed?.model)row('model',speed.model);
@@ -68,8 +91,11 @@ export function metricDetail(kind,{stats=null,last=null,current=null,speed=null,
   }else if(kind==='cache'){
     const read=reportedMetricUsage(stats,'cacheReadTokens'),write=reportedMetricUsage(stats,'cacheWriteTokens');
     const input=reportedMetricUsage(stats,'inputTokens');
+    // Only cacheAccounting pairs the reported reads with those same responses' inputs.
+    const accounting=stats?.cacheAccounting;
     const total=[input,read,write].every(numeric)?input+read+write:null;
-    value=tokens(read);row('detailCacheWrite',tokens(write));row('detailCacheRatio',total>0?`${(read/total*100).toFixed(1)}%`:read===null?missing:t('detailMissing'));
+    const ratio=accounting?reportedCacheRatio(accounting):total>0?read/total:null;
+    value=tokens(read);row('detailCacheWrite',tokens(write));row('detailCacheRatio',numeric(ratio)?`${(ratio*100).toFixed(1)}%`:read===null?missing:t('detailMissing'));
     notes.push(t('detailCacheNote'));
   }else if(kind==='cost'){
     value=moneyList(cost?.totals)||(cost?.unknown>0?t('detailSourcesNone'):missing);
@@ -82,7 +108,12 @@ export function metricDetail(kind,{stats=null,last=null,current=null,speed=null,
   const displayRows=[{label:t(titles[kind]),value},...rows.filter(row=>![t('detailScope'),t('detailSource')].includes(row.label))].slice(0,kind==='clock'?5:4);
   const moreRows=rows.filter(row=>row.label!==t('detailScope')&&!displayRows.includes(row));
   if(kind==='cost'&&cost?.components&&Object.keys(cost.components).length){
-    const breakdown=Object.entries({input:'costInput',output:'costOutput',cacheRead:'costRead',cacheWrite:'costWrite'}).map(([key,label])=>({label:t(label),value:moneyList(Object.fromEntries(Object.entries(cost.components).map(([currency,items])=>[currency,items[key]])))||t('detailMissing')}));
+    const breakdown=Object.entries({input:'costInput',output:'costOutput',cacheRead:'costRead',cacheWrite:'costWrite'}).map(([key,label])=>{
+      const amounts=Object.fromEntries(Object.entries(cost.components).map(([currency,items])=>[currency,items[key]]));
+      const unknownCache=key.startsWith('cache')&&reportedMetricUsage(stats,`${key}Tokens`)===null;
+      if(unknownCache)for(const currency of Object.keys(amounts))if(amounts[currency]===0)delete amounts[currency];
+      return {label:t(label),value:moneyList(amounts)||t(unknownCache?'metricUnreported':'detailMissing')};
+    });
     displayRows.splice(0,displayRows.length,{label:t('cost'),value},...breakdown);if(cost.unknown)displayRows.push({label:t('detailUnknown'),value:count(cost.unknown)});
   }
   if(kind==='cache'&&cache?.total>0){
@@ -90,14 +121,18 @@ export function metricDetail(kind,{stats=null,last=null,current=null,speed=null,
     const accounting=stats?.cacheAccounting;
     const coverage=(part,total)=>numeric(part)&&numeric(total)?`${part} / ${total}`:t('detailMissing');
     const ratioAbsent=cache.reported===0?t('metricUnreported'):t('detailMissing');
-    displayRows.splice(0,displayRows.length,{label:t('cacheLast'),value:percent(last?.cache?.ratio,last?.cache?.cacheReported?t('detailMissing'):last?t('metricUnreported'):lastMissing)},{label:t('cacheRecent'),value:percent(cache.weightedRatio,ratioAbsent)},{label:t('cacheLifetime'),value:percent(accounting?.input>0&&numeric(accounting.read)?accounting.read/accounting.input:null,accounting?.reported===0?t('metricUnreported'):t('detailMissing'))},{label:t('cacheMissing'),value:coverage(cache.missing,cache.total)});
+    displayRows.splice(0,displayRows.length,
+      {label:t('cacheLast'),value:percent(last?.cache?.cacheReported===false?null:last?.cache?.ratio,last?.cache?.cacheReported?t('detailMissing'):last?t('metricUnreported'):lastMissing)},
+      {label:t('cacheRecent'),value:percent(cache.reported===0?null:cache.weightedRatio,ratioAbsent)},
+      {label:t('cacheLifetime'),value:percent(reportedCacheRatio(accounting),accounting?.reported===0?t('metricUnreported'):t('detailMissing'))},
+      {label:t('cacheMissing'),value:coverage(cache.missing,cache.total)});
     notes.push(t('cacheDenominator'),t('cacheObservedHelp'));
     moreRows.push({label:t('cacheObserved'),value:percent(cache.reported===0?null:cache.observedRatio,ratioAbsent)},{label:t('cacheCoverage'),value:coverage(accounting?.reported,accounting?.reported+accounting?.missing)});
     for(const detail of rows)if(detail.label!==t('detailScope')&&!moreRows.includes(detail))moreRows.push(detail);
   }
   if(loadState==='stale')notes.push(t('metricReadFailed'));
   const briefKey={speed:'briefSpeed',model:'briefModel',clock:'briefClock',thought:'briefThought',input:'briefInput',output:'briefOutput',cache:'briefCache',cost:'briefCost'}[kind];
-  const brief=t(kind==='speed'&&speed?.estimated?'speedLive':briefKey);
+  const brief=t(speedTooShort?'speedTooShortHelp':kind==='speed'&&speed?.estimated?'speedLive':briefKey);
   return {kind,title:t(titles[kind]),value,summary:t(kind==='speed'&&speed?.estimated?'detailLiveSpeed':summaries[kind]),rows,notes,displayRows,moreRows,brief};
 }
 

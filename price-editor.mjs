@@ -1,4 +1,15 @@
 const priceEditorOwn=(value,key)=>Object.prototype.hasOwnProperty.call(value,key);
+// Never manufacture a free quote. Only create an exact route, and never
+// replace an in-progress draft, even if it is not yet valid for saving.
+export function stagePriceGap(rows,item,currency){
+  const {provider,model}=item;
+  if(!['USD','CNY'].includes(currency)||![provider,model].every(id=>typeof id==='string'&&id.trim()===id&&id&&!/[\0*\r\n]/u.test(id))||provider.length>200||model.length>300)throw Error('Invalid price target');
+  const index=rows.findIndex(r=>r.provider===provider&&r.model===model&&r.currency===currency);
+  if(index>=0)return {rows,index};
+  if(rows.length>=100)return null;
+  const base=item.rule?.currency===currency?structuredClone(item.rule):{input:'',output:'',requireCacheRates:true};
+  return {rows:[...rows,{...base,provider,model,currency}],index:rows.length};
+}
 const priceEditorPlain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value)&&(Object.getPrototypeOf(value)===Object.prototype||Object.getPrototypeOf(value)===null);
 const priceEditorNumericKeys=['input','output','cacheRead','cacheWrite','cacheWrite12h'];
 const priceEditorTopKeys=new Set(['provider','model','currency',...priceEditorNumericKeys,'requireCacheRates','longContext','source','checkedAt','label']);

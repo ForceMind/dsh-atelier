@@ -405,7 +405,33 @@ test('missing or invalid usage remains explicitly unknown in aggregate cost',asy
 
 test('settings exposes documented price presets without silently replacing user pricing',async t=>{
   const h=await setup(t);const result=await h.operate({action:'settings'});
-  assert.deepEqual(result.settings.prices,[]);assert.equal(result.priceCatalog.groups.length,6);assert.ok(result.priceCatalog.groups.every(group=>group.basis==='user-supplied-unverified'));assert.equal(result.priceCatalog.entries.length,6);assert.ok(result.priceCatalog.entries.every(row=>!row.model.includes('*')&&(row.model==='gpt-6.3-astra'?row.source==='https://developers.openai.com/api/docs/models/gpt-6.3-astra':row.source.includes('/blob/'))));assert.ok(result.priceCatalog.pending.some(row=>row.vendor==='Kimi'));
+  assert.deepEqual(result.settings.prices,[]);assert.equal(result.priceCatalog.groups.length,6);assert.ok(result.priceCatalog.groups.every(group=>group.basis==='user-supplied-unverified'));
+  assert.equal(result.priceCatalog.entries.length,13);
+  for(const row of result.priceCatalog.entries){
+    assert.ok(!row.model.includes('*'));
+    if(row.model.startsWith('gpt-'))assert.equal(row.source,`https://developers.openai.com/api/docs/models/${row.model}`);
+    else assert.ok(row.source.includes('/blob/'));
+  }
+  assert.ok(result.priceCatalog.pending.some(row=>row.vendor==='Kimi'));
+});
+
+test('price-audit uses saved overrides per currency, isolates failed providers and never generates',async t=>{
+  const h=await setup(t),tool=h.tools.get('atelier');
+  assert.ok(tool.parameters.properties.action.enum.includes('price-audit'));
+  await save(h,{prices:[{provider:'p',model:'gpt-*',input:7,output:10,currency:'USD',requireCacheRates:true}]});
+  const before=h.global;
+  h.ctx.llm={listProviders:()=>['p','q','bad'].map(id=>({id})),listModels:async provider=>{
+    if(provider==='bad')throw Error('PRIVATE');
+    return ['gpt-6.3-astra','gpt-6.3-astra','unknown','x*'].map(id=>({id,name:'PRIVATE'}));
+  }};
+  const audit=await tool.execute({action:'price-audit'},{agent:h.agents.get('alpha')});
+  assert.deepEqual(audit.failed,['bad']);assert.equal(audit.skipped,2);assert.equal(audit.rows.length,4);
+  assert.equal(audit.missing,2);assert.equal(audit.partial,1);assert.equal(audit.rows[0].rule.input,7);
+  assert.ok(audit.rows[0].tierHidden);assert.deepEqual(audit.rows[0].gaps,['cacheRead','cacheWrite']);
+  assert.equal(audit.rows[2].status,'priced');assert.equal(audit.rows[2].custom,false);
+  assert.equal((await h.operate({action:'price-audit',currency:'CNY'})).missing,4);
+  await assert.rejects(h.operate({action:'price-audit',currency:'EUR'}),/currency/);
+  assert.doesNotMatch(JSON.stringify(audit),/PRIVATE/);assert.deepEqual(h.global,before);
 });
 
 test('Astra 6.3 footer prices each request independently without importing a preset',async t=>{
@@ -445,6 +471,10 @@ test('request summary reports API output speed excluding initial metadata and wa
   const pending=collect(h.stream(request('alpha'),async function*(){time=23000;yield {type:'text-delta',index:0,text:'live'};started();await gate;time=24000;yield {type:'usage',usage:{inputTokens:1,outputTokens:20}};yield finish();}));
   await ready;const active=await h.operate({action:'status'},'alpha');assert.equal(active.live.length,1);assert.equal(active.speed.label,'100.0 tok/s');const sample=await h.operate({action:'live-speed'},'alpha');assert.equal(sample.live.length,1);assert.equal(sample.live[0].outputEstimate,2);assert.equal(JSON.stringify(sample).includes('messages'),false);assert.equal((await h.operate({action:'live-speed'},'beta')).live.length,0);release();await pending;
   assert.equal((await h.operate({action:'status'},'alpha')).speed.label,'20.0 tok/s');
+  time=25000;await collect(h.stream(request('alpha'),async function*(){time=26000;yield {type:'text-delta',index:0,text:'buffered'};time++;yield {type:'usage',usage:{inputTokens:1,outputTokens:502}};yield finish();}));
+  const latest=await h.operate({action:'status'},'alpha');
+  assert.equal(latest.speed.requestId,latest.lastCompleted.id);assert.equal(latest.speed.reason,'interval-too-short');
+  assert.equal(latest.speed.generationMs,1);assert.equal(latest.speed.tokensPerSecond,null);
 });
 
 test('non-prompt saves preserve registrations and cache diagnostics are session-bound',async t=>{

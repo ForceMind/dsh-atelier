@@ -1,5 +1,12 @@
 // Curated official-document snapshots, not a live price feed.
 // Never use a display-name glob as proof of a reseller's upstream model.
+// Standard text tokens, including both retention periods: https://developers.openai.com/api/docs/pricing#text-tokens
+function openAIStandard(model,input,output,cacheRead,cacheWrite,cacheWrite12h){
+  return Object.freeze({provider:'*',model,currency:'USD',input,output,cacheRead,cacheWrite,cacheWrite12h,requireCacheRates:true,
+    longContext:Object.freeze({threshold:272000,input:2*input,output:1.5*output,cacheRead:2*cacheRead,cacheWrite:2*cacheWrite,cacheWrite12h:2*cacheWrite12h}),
+    source:`https://developers.openai.com/api/docs/models/${model}`,checkedAt:'2026-12-16',
+    label:'OpenAI Standard API equivalent; >272K input applies to entire request; write assumes 30m unless 12h reported; not reseller invoice'});
+}
 const claudeSource='https://github.com/anthropics/skills/blob/dbd4588f9e1033efb41dad4bef2f7947c8993d44/skills/claude-api/shared/model-migration.md';
 const userSource='user-provided:2026-10-26; third-party reference https://api.foo/docs/china-llm-api-pricing/';
 const userRate=(model,input,cacheRead,output,period='mainland reference',currency='CNY')=>Object.freeze({provider:'*',model,currency,input,cacheRead,output,requireCacheRates:true,source:currency==='USD'?'user-provided:2026-10-26; third-party reference https://api.foo/docs/en/kimi-api/':userSource,checkedAt:'2026-10-26',label:`User-supplied, independently unverified; ${period}; ${currency}/M tokens; verify exact API ID; no verified cache-write rate or automatic schedule`});
@@ -22,10 +29,14 @@ export const PRICE_CATALOG=Object.freeze({
   reviewedAt:'2026-12-16',
   basis:'official documentation and GitHub snapshots; see checkedAt per entry; not a live feed',
   entries:Object.freeze([
-    Object.freeze({provider:'*',model:'gpt-6.3-astra',currency:'USD',input:8,output:40,cacheRead:.4,cacheWrite:10,cacheWrite12h:20,requireCacheRates:true,
-      longContext:Object.freeze({threshold:272000,input:16,output:60,cacheRead:.8,cacheWrite:20,cacheWrite12h:40}),
-      source:'https://developers.openai.com/api/docs/models/gpt-6.3-astra',checkedAt:'2026-12-16',
-      label:'OpenAI Standard API equivalent; >272K input applies to entire request; write assumes 30m unless 12h reported; not reseller invoice'}),
+    openAIStandard('gpt-6.3-astra',8,40,.4,10,20),
+    openAIStandard('gpt-6.2-astra',8,40,.4,10,20),
+    openAIStandard('gpt-6.2-sol',2,10,.1,2.5,5),
+    openAIStandard('gpt-6.1-terra',1,5,.05,1.25,2.5),
+    openAIStandard('gpt-6-luna',.1,.5,.01,.125,.25),
+    openAIStandard('gpt-6.1-sol',2,10,.1,2.5,5),
+    openAIStandard('gpt-6-astra',10,50,1,12.5,25),
+    openAIStandard('gpt-6-sol',2,10,.2,2.5,5),
     Object.freeze({provider:'*',model:'mimo-v2.5-pro',currency:'USD',input:1,output:3,cacheRead:.2,requireCacheRates:true,source:'https://github.com/XiaomiMiMo/awesome-mimo-agent/blob/9b84a73ac88ca2bbe5fc560d073a7767abb87dc8/docs/pi_mono.md',checkedAt:'2026-10-26',label:'Official integration-example snapshot; Pi cost units USD/M tokens; not live rate verification; cache-write zero in example not treated as verified free; not Token Plan invoice'}),
     Object.freeze({provider:'*',model:'MiniMax-M2.5',currency:'USD',input:.15,output:1.2,requireCacheRates:true,source:'https://github.com/MiniMax-AI/MiniMax-M2.5/blob/415f5fa67d4f21150b305dd0830e336df1a150cc/README.md#L129-L133',checkedAt:'2026-10-26',label:'Official GitHub snapshot; Standard M2.5 = half Lightning .30/2.40; cache rates unknown so cached usage remains unpriced; not reseller invoice'}),
     Object.freeze({provider:'*',model:'claude-haiku-5-5',currency:'USD',input:.1,output:.5,cacheRead:.01,cacheWrite:.125,longContext:{threshold:100000,input:.5,output:2.5,cacheRead:.05,cacheWrite:.625},source:claudeSource+'#L2230-L2236',checkedAt:'2026-10-26',label:'Official GitHub snapshot; Standard API equivalent; >100K prompt tier; cache write assumes 5m, not 1h; not reseller invoice'}),
@@ -34,6 +45,7 @@ export const PRICE_CATALOG=Object.freeze({
   ]),
   groups:USER_PRICE_GROUPS,
   pending:Object.freeze([
+    Object.freeze({vendor:'Kimi Code',models:'k3-256k / kimi-for-coding',reason:'Plan quota ratios are not token prices. The regular coding route currently points to K2.8 Preview, not K2.7 Code.',source:'https://www.kimi.com/code/docs/kimi-code/models.html'}),
     Object.freeze({vendor:'Kimi',models:'kimi-k3 / Kimi K2.5 / Kimi K2',reason:'Official repositories confirm models but no token rate table was obtained.',source:'https://platform.moonshot.cn/docs/pricing/chat'}),
     Object.freeze({vendor:'GLM',models:'GLM-5.3 / GLM-5.3-Flash / GLM-4.7',reason:'Global and mainland-China rate cards differ; current official token rates were not obtained.',source:'https://docs.z.ai/guides/overview/pricing'}),
     Object.freeze({vendor:'MiniMax',models:'M2.5 cache / M2.5-Lightning',reason:'Standard M2.5 input/output and API ID documented; cache rates remain unknown. Lightning API ID still needs confirmation.',source:'https://github.com/MiniMax-AI/MiniMax-M2.5/blob/415f5fa67d4f21150b305dd0830e336df1a150cc/README.md#L129-L133'}),
