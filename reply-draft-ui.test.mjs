@@ -1,5 +1,19 @@
 import test from'node:test';import assert from'node:assert/strict';import{generateReplyDraft,acceptReplyDraft,replyDraftTab,scheduleReplyDraft,replyIdleDependencies,observeReplyDraftEditor,observeReplyComposer,replyDraftStatus,installReplyDraft,loadReplyOptions,replySuggestionStyles,restoreReplyCandidate,dismissReplyDraft,applyReplyDraftOutcome,requestReplyStyle}from'./reply-draft-ui.mjs';
 function fixture(){const inserts=[],calls=[];const state={sessionId:'s1',sourceMessageId:'a1',epoch:1,touch:0,editable:true,composing:false,editor:{},input:{draft:'',attachmentIds:[],draftRev:2,phase:'plain',occurrences:[]},session:{openState:'open',running:false,removed:false,pendingSubmissions:[]},actions:{captureInsertion:()=>({start:0,end:0,draftRev:2}),insertText:(...args)=>{inserts.push(args);return true;}}};let resolve;const call=(...args)=>{calls.push(args);return new Promise(r=>{resolve=r;});};return{state,inserts,calls,start:()=>generateReplyDraft({read:()=>({...state}),call}),finish:()=>resolve({text:'先列出步骤。',sourceMessageId:'a1',reasoningEffort:'low'})};}
+import {replyDraftFailureKey} from './reply-draft-ui.mjs';
+test('message-only RPC errors and abstentions render distinct, localized, allowlisted statuses',async()=>{
+ const {state}=fixture(),cn=new Set(),en=new Set();
+ for(const key of ['auth','forbidden','limited','server','timeout','cancelled','network','low','model','output','failed','changed','unsafe','stale','in-progress','unsupported']){
+  if(['unsafe','stale','in-progress','unsupported'].includes(key)){
+   const result=await generateReplyDraft({read:()=>state,call:async()=>({kind:'none',reason:key,sourceMessageId:'a1',sent:false,reasoningEffort:'low'})});
+   assert.equal(result.reason,key);
+  }else assert.equal(replyDraftFailureKey({message:`RPC: [reply-draft:${key}] sk-PRIVATE`}),key);
+  const last={...state,key};cn.add(replyDraftStatus(last,state,zh=>zh));en.add(replyDraftStatus(last,state,(_,english)=>english));
+ }
+ assert.equal(cn.size,16);assert.equal(en.size,16);
+ assert.equal(replyDraftFailureKey(Error('[reply-draft:constructor] sk-PRIVATE')),'failed');
+ assert.equal(replyDraftFailureKey('already-attempted'),'already-attempted');
+});
 test('candidate inserts nothing until explicit acceptance',async()=>{const f=fixture(),promise=f.start();f.finish();const candidate=await promise;assert.deepEqual(f.calls,[['reply-draft',{sessionId:'s1',sourceMessageId:'a1',automatic:false}]]);assert.equal(f.inserts.length,0);assert.equal(acceptReplyDraft(candidate,f.state),true);assert.equal(f.inserts.length,1);});
 test('typing, attachment churn, IME, session or source change discard late results',async()=>{for(const mutate of[f=>{f.state.input={...f.state.input,draft:'mine',draftRev:3};},f=>{f.state.input={...f.state.input,draftRev:4};},f=>{f.state.input={...f.state.input,attachmentIds:[]};},f=>{f.state.composing=true;},f=>{f.state.touch++;},f=>{f.state.sourceMessageId='a2';},f=>{f.state.sessionId='s2';},f=>{f.state.epoch++;}]){const f=fixture(),p=f.start();mutate(f);f.finish();assert.equal(await p,null);assert.equal(f.inserts.length,0);}});
 test('candidate expires before acceptance and final CAS still decides',async()=>{const f=fixture(),p=f.start();f.finish();const candidate=await p;f.state.touch++;assert.equal(acceptReplyDraft(candidate,f.state),false);assert.equal(f.inserts.length,0);});

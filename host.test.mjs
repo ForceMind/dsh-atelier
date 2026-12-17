@@ -207,10 +207,10 @@ test('Host forwards automatic source guards and retains failed attempts across o
   agent.status='idle';agent.session.deriveMessages=()=>[{id:'u1',role:'user',source:{kind:'user'},content:[{type:'text',text:'Prepare a plan.'}]},{id:'m1',role:'assistant',source:{kind:'model',provider:'p',model:'m'},content:[{type:'text',text:'reply'}]}];
   h.ctx.llm={...h.ctx.llm,prepareCall:async()=>{calls++;throw Error('mock failure');}};
   await assert.rejects(h.operate({action:'reply-draft',sessionId:'alpha',automatic:true,sourceMessageId:'stale'}),/变化/);assert.equal(calls,0);
-  await assert.rejects(h.operate({action:'reply-draft',sessionId:'alpha',automatic:true,sourceMessageId:'m1'}),/mock failure/);assert.equal(calls,1);
+  await assert.rejects(h.operate({action:'reply-draft',sessionId:'alpha',automatic:true,sourceMessageId:'m1'}),/\[reply-draft:failed\]/);assert.equal(calls,1);
   await h.operate({action:'display'});await h.operate({action:'reply-options'});
   await assert.rejects(h.operate({action:'reply-draft',sessionId:'alpha',automatic:true,sourceMessageId:'m1'}),/already-attempted/);assert.equal(calls,1);
-  await assert.rejects(h.operate({action:'reply-draft',sessionId:'alpha',sourceMessageId:'m1'}),/mock failure/);assert.equal(calls,2);
+  await assert.rejects(h.operate({action:'reply-draft',sessionId:'alpha',sourceMessageId:'m1'}),/\[reply-draft:failed\]/);assert.equal(calls,2);
 });
 
 test('auto draft abstains or accepts at the agreed checkpoint; only confirmed edited sends teach profile style',async t=>{

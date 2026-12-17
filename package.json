@@ -1,6 +1,6 @@
 {
   "name": "dsh-atelier-plugin",
-  "version": "1.8.0-dev.9",
+  "version": "1.8.0-dev.10",
   "description": "DeepSeek Harness workbench with model metrics, API cost estimates, context-aware reply suggestions, prompt presets and opt-in request auditing.",
   "type": "module",
   "license": "MIT",

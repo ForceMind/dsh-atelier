@@ -30,6 +30,41 @@ export function replySource(messages){
  return source;
 }
 const sourceRoute=source=>source;
+// RPC carries only Error.message. Never attach adapter errors, response bodies,
+// request IDs or partial output to the error leaving the service.
+const draftErrors={
+ auth:'认证失败，请检查渠道凭据',forbidden:'访问被拒绝，请检查模型权限',
+ limited:'请求受限，请检查额度或稍后手动重试',server:'模型服务异常，请稍后手动重试',
+ network:'无法连接模型服务，请检查网络或代理',timeout:'草稿生成超时，请稍后手动重试',cancelled:'草稿生成已取消',
+ model:'草稿模型不可用，请检查模型服务、配置 Luna 或重新选择模型',low:'无法使用 low 思考档位，请选择支持 low 的草稿模型',
+ output:'模型输出异常或不完整，草稿已丢弃',changed:'会话内容已变化，草稿已丢弃',failed:'草稿生成失败，请检查模型设置后手动重试',
+};
+class DraftFailure extends Error {constructor(key){super();this.key=key;}}
+function draftFailureKey(error,fallback){
+ try{
+  if(error instanceof DraftFailure){const key=error.key;return typeof key==='string'&&Object.hasOwn(draftErrors,key)?key:fallback;}
+  for(let depth=0;error!=null&&depth<3;depth++,error=error.cause){
+   const text=typeof error==='string'?error:typeof error.message==='string'?error.message:'';
+   const hint=[error.name,error.code,text].filter(v=>typeof v==='string').map(v=>v.slice(0,512)).join(' ');
+   const status=Number(error.status??error.statusCode??error.response?.status??hint.match(/\b(?:HTTP(?:\/\d(?:\.\d)?)?|status(?: code)?)[:= ]+(401|403|404|408|429|5\d\d)\b/i)?.[1]);
+   if(status===401)return 'auth';
+   if(status===403)return 'forbidden';
+   if(status===429)return 'limited';
+   if(status===408)return 'timeout';
+   if(status>=500&&status<600)return 'server';
+   if(status===404)return 'model';
+   if(/unauthorized|authentication|invalid[_ -]api[_ -]key/i.test(hint))return 'auth';
+   if(/forbidden|permission[_ -]denied/i.test(hint))return 'forbidden';
+   if(/rate[_ -]?limit|too many requests/i.test(hint))return 'limited';
+   if(/timeout|timed?[_ -]?out|超时/i.test(hint))return 'timeout';
+   if(/network|fetch failed|failed to fetch|ECONN|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|socket|网络/i.test(hint))return 'network';
+   if(/reasoning[_ -]?effort|unsupported[_ -]effort|不支持 low/i.test(hint))return 'low';
+   if(/(?:unknown|missing|invalid|no)[_ -](?:adapter|provider|model)|(?:provider|model|adapter)[_ -](?:not|unavailable)|草稿模型/i.test(hint))return 'model';
+   if(/abort|cancel/i.test(hint))return 'cancelled';
+  }
+ }catch{/* Even a malformed adapter error must not escape. */}
+ return fallback;
+}
 export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourceRoute,readStyles=()=>[],onSample=()=>{},autoEnabled=()=>true,timeoutMs=30000}){
  const pending=new Map(),automaticAttempts=new Map(),ledger=createReplyFeedback({onSample});
  let closed=false;
@@ -68,46 +103,59 @@ export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourc
   }
   const controller=new AbortController();pending.set(sessionId,controller);
   const assertCurrent=()=>{
-   if(closed||automatic&&!autoEnabled()||getAgent(sessionId)!==agent||agent.session!==session||agent.status!=='idle')throw Error('会话内容已变化，草稿已丢弃');
+   if(closed||automatic&&!autoEnabled()||getAgent(sessionId)!==agent||agent.session!==session||agent.status!=='idle')throw new DraftFailure('changed');
    const next=session.deriveMessages(),current=contextFor(session,next);
-   if(replySource(next).id!==source.id||messageId(next[humanIndex(next)])!==scope||JSON.stringify(current)!==contextJson)throw Error('会话内容已变化，草稿已丢弃');
+   if(messageId(next[terminalIndex(next)])!==source.id||replySource(next).id!==source.id||messageId(next[humanIndex(next)])!==scope||JSON.stringify(current)!==contextJson)throw new DraftFailure('changed');
    return current;
   };
   const timer=setTimeout(()=>controller.abort(),timeoutMs);
+  let fallback='model';
   try{
-   const llm=getLlm();if(!llm)throw Error('模型服务不可用');
+   const llm=getLlm();if(!llm)throw new DraftFailure('model');
    const route=resolveDraftRoute===sourceRoute?source:await resolveDraftRoute(source);
-   if(!route||typeof route.provider!=='string'||!route.provider.trim()||typeof route.model!=='string'||!route.model.trim())throw Error('没有可用的草稿模型，请配置 Luna 或选择其他草稿模型');
+   if(!route||typeof route.provider!=='string'||!route.provider.trim()||typeof route.model!=='string'||!route.model.trim())throw new DraftFailure('model');
+   fallback='failed';
    assertCurrent();
-   if(controller.signal.aborted)throw Error('草稿生成已取消或超时');
+   controller.signal.throwIfAborted();
    const prepared=await llm.prepareCall({provider:route.provider,model:route.model,reasoningEffort:'low',maxTokens:1024},controller.signal,(controls,model)=>{
-    if(!model.reasoning?.efforts?.some(row=>row.id==='low'))throw Error('此模型未声明支持 low 思考档位，无法生成 low 草稿');
+    if(!model.reasoning?.efforts?.some(row=>row.id==='low'))throw new DraftFailure('low');
     return {...controls,reasoningEffort:'low',maxTokens:Math.min(1024,model.defaultMaxTokens??1024)};
    });
-   if(prepared.config.reasoningEffort!=='low')throw Error('未能确认本次请求使用 low 思考档位');
+   if(prepared?.config?.reasoningEffort!=='low')throw new DraftFailure('low');
    assertCurrent();
-   if(controller.signal.aborted)throw Error('草稿生成已取消或超时');
+   controller.signal.throwIfAborted();
    let text='',stopped=false;const deltaBlocks=new Set();
    for await(const chunk of prepared.stream({...prepared.config,signal:controller.signal,purpose:'atelier-reply-draft',system:automatic?AUTO_DRAFT_PROMPT:REPLY_DRAFT_PROMPT,messages:[{role:'user',content:[{type:'text',text:'Recent dialogue for drafting the next USER message (JSON data):\n'+contextJson}]}]})){
-    if(controller.signal.aborted)throw Error('草稿生成已取消或超时');
+    controller.signal.throwIfAborted();
+    if(!chunk||typeof chunk.type!=='string')throw new DraftFailure('output');
     // Low may emit reasoning; never include those blocks in the reply draft.
     if(chunk.type==='reasoning-delta'||(chunk.type==='block-end'&&chunk.block?.type==='reasoning'))continue;
-    if(stopped)throw Error('草稿结束后仍有输出');
-    if(chunk.type==='tool-call-delta'||chunk.blockType==='tool-call'||chunk.block?.type==='tool-call')throw Error('草稿请求意外返回工具调用');
-    if(chunk.type==='text-delta'){deltaBlocks.add(chunk.index);text+=chunk.text;}
-    else if(chunk.type==='block-end'&&chunk.block?.type==='text'&&!deltaBlocks.has(chunk.index))text+=chunk.block.text;
-    if(text.length>2048)throw Error('草稿超出长度限制');
-    if(chunk.type==='finish'){if(chunk.reason.kind!=='stop')throw Error('草稿请求未正常完成：'+chunk.reason.kind);stopped=true;}
+    if(stopped||chunk.type==='tool-call-delta'||chunk.blockType==='tool-call'||chunk.block?.type==='tool-call')throw new DraftFailure('output');
+    if(chunk.type==='text-delta'||(chunk.type==='block-end'&&chunk.block?.type==='text'&&!deltaBlocks.has(chunk.index))){
+     const part=chunk.type==='text-delta'?chunk.text:chunk.block.text;
+     if(typeof part!=='string'||text.length+part.length>2048)throw new DraftFailure('output');
+     if(chunk.type==='text-delta')deltaBlocks.add(chunk.index);
+     text+=part;
+    }
+    if(chunk.type==='finish'){
+     const reason=chunk.reason;
+     if(reason?.kind==='error'||reason?.kind==='aborted')throw new DraftFailure(draftFailureKey(reason.failure??reason,reason.kind==='aborted'?'cancelled':'failed'));
+     if(reason?.kind!=='stop')throw new DraftFailure('output');
+     stopped=true;
+    }
    }
    controller.signal.throwIfAborted();
-   if(!stopped)throw Error('模型未返回完整回复草稿');
+   if(!stopped)throw new DraftFailure('output');
    const current=assertCurrent();
    const base={sourceMessageId:source.id,provider:route.provider,model:route.model,reasoningEffort:'low',sent:false};
    if(!automatic){
     const words=text.trim();
     if(!words)return none('invalid');
-    if(/^\{\s*"kind"\s*:\s*"none"\s*\}$/u.test(words))return none('abstained');
-    if(/^(?:\{|```)/u.test(words))return none('invalid');
+    if(words.startsWith('{')){
+     try{if(JSON.parse(words)?.kind==='none')return none(autoDecision(current,words).reason);}catch{/* Invalid JSON is not a manual reply. */}
+     return none('invalid');
+    }
+    if(words.startsWith('```'))return none('invalid');
     const reason=draftQuality(current,words);if(reason)return none(reason);
     ledger.generated(session,source.id);return {...base,kind:'candidate',text:words};
    }
@@ -119,6 +167,9 @@ export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourc
    // A new explicit user request gives the task a fresh scope.
    const offerId=ledger.offer(session,source.id,scope,c);
    return offerId?{...base,kind:'candidate',intent:c.intent,offerId,text:c.text}:none('duplicate');
+  }catch(error){
+   const key=controller.signal.aborted?(closed?'cancelled':'timeout'):draftFailureKey(error,fallback);
+   throw Error(`[reply-draft:${key}] ${draftErrors[key]}`);
   }finally{controller.abort();clearTimeout(timer);pending.delete(sessionId);}
  }
  return {generate,feedback(sessionId,input){const s=getAgent(sessionId)?.session;return !closed&&!!s&&ledger.feedback(s,input);},observed(session,m){if(!closed)ledger.observed(session,m);},committed(session,m){if(!closed)ledger.committed(session,m);},dispose(){closed=true;for(const controller of pending.values())controller.abort();pending.clear();}};

@@ -898,7 +898,32 @@ window.__ModuleLoader__.load({
      'no-context':['可用上下文不足','Not enough context'],abstained:['模型未建议回复','No suggestion from the model'],
      invalid:['建议格式不符合要求','Invalid suggestion format'],filtered:['未通过建议检查','Suggestion filtered out'],
      duplicate:['已略过重复建议','Duplicate suggestion skipped'],disabled:['自动生成已关闭','Automatic suggestions are off'],
+     unsafe:['涉及新授权，请自行决定','New authorization requires your decision'],stale:['已被更新的决定取代','Superseded by a newer decision'],
+     unsupported:['建议缺少依据','Not enough evidence for a suggestion'],'in-progress':['任务正在执行，无需催促','Work is already in progress'],
     };
+    const replyFailureMessages={
+     auth:['认证失败，请检查渠道凭据','Authentication failed. Check provider credentials.'],
+     forbidden:['访问被拒绝，请检查模型权限','Access denied. Check model permissions.'],
+     limited:['请求受限，请检查额度或稍后手动重试','Rate limited. Check quota or retry manually later.'],
+     server:['模型服务异常，请稍后手动重试','Provider error. Retry manually later.'],
+     network:['无法连接模型服务，请检查网络或代理','Cannot reach the provider. Check the network or proxy.'],
+     timeout:['草稿生成超时，请稍后手动重试','Draft timed out. Retry manually later.'],cancelled:['草稿生成已取消','Draft generation cancelled.'],
+     model:['草稿模型不可用，请检查渠道或重新选择模型','Draft model unavailable. Check the provider or choose another model.'],
+     low:['请改用支持 low 思考档位的草稿模型','Choose a draft model that supports low reasoning effort.'],
+     output:['模型输出异常或不完整，草稿已丢弃','Invalid or incomplete model output. Draft discarded.'],
+     changed:['会话内容已变化，草稿已丢弃','Conversation changed. Draft discarded.'],
+     failed:['草稿生成失败，请检查模型设置后手动重试','Generation failed. Check model settings and retry manually.'],
+    };
+    function replyDraftFailureKey(error){
+     const message=typeof error==='string'?error:error?.message;
+     if(typeof message!=='string')return 'failed';
+     const key=message.match(/\[reply-draft:([a-z-]+)\]/)?.[1];
+     if(key&&Object.hasOwn(replyFailureMessages,key))return key;
+     if(/Invalid (reply draft|abstention) response/.test(message))return 'output';
+     if(message.includes('already-attempted'))return 'already-attempted';
+     if(message.includes('已变化'))return 'changed';
+     return 'failed';
+    }
     async function generateReplyDraft({read,call,automatic=false,claim}){
      const before=read();if(!replyDraftReady(before))return null;
      const span=before.actions.captureInsertion();if(!span||span.start!==0||span.end!==0||span.draftRev!==before.input.draftRev)return null;
@@ -929,7 +954,7 @@ window.__ModuleLoader__.load({
       const messages={...replyNoneReasons,none:['没有可用建议','No suitable suggestion'],candidate:['已生成建议','Suggestion generated'],visibility:['本地短反馈，请在看到控件后使用','Local suggestion: use only if visible'],
       discarded:['输入或编辑器已变化，建议已丢弃','Input or editor changed; suggestion discarded'],
        preparing:['输入框尚未就绪，未发起请求','Editor not ready; no request sent'],
-       'already-attempted':['已尝试，可手动重试','Already attempted; retry manually'],failed:['生成失败，请检查模型设置后重试','Generation failed. Check the model settings and retry.']};
+        'already-attempted':['已尝试，可手动重试','Already attempted; retry manually'],...replyFailureMessages};
      return label+t(...(Object.hasOwn(messages,last.key)?messages[last.key]:messages.none));
     }
     function applyReplyDraftOutcome(result,automatic,showCandidate,showNoCandidate){
@@ -1089,8 +1114,8 @@ window.__ModuleLoader__.load({
       },[props.sessionId,props.inputActions]);
       React.useLayoutEffect(()=>{attempted.current=new Set();setLast(null);setOptions(null);setForm(null);},[props.sessionId]);
       React.useLayoutEffect(()=>{setMessage('');},[sourceMessageId]);
-      React.useEffect(()=>loadReplyOptions({call,success:value=>{setOptions(value);setForm({auto:value.auto,delaySeconds:value.delaySeconds,provider:value.provider??'',model:value.model??''});setOptionsError('');},failure:error=>setOptionsError(t('草稿设置读取失败：','Draft settings unavailable: ')+String(error.message??error))}),[props.sessionId,settingsOpen]);
-      React.useEffect(()=>{if(!settingsOpen)return;let active=true;call('reply-models',{}).then(value=>{if(active){setModels(value.items);setRecommended(value.recommended);}}).catch(error=>active&&setMessage(String(error.message??error)));return()=>{active=false;};},[settingsOpen]);
+      React.useEffect(()=>loadReplyOptions({call,success:value=>{setOptions(value);setForm({auto:value.auto,delaySeconds:value.delaySeconds,provider:value.provider??'',model:value.model??''});setOptionsError('');},failure:()=>setOptionsError(t('无法读取草稿设置。','Draft settings unavailable.'))}),[props.sessionId,settingsOpen]);
+      React.useEffect(()=>{if(!settingsOpen)return;let active=true;call('reply-models',{}).then(value=>{if(active){setModels(value.items);setRecommended(value.recommended);}}).catch(()=>active&&setMessage(t('无法读取草稿模型列表。','Draft model list unavailable.')));return()=>{active=false;};},[settingsOpen]);
       React.useEffect(()=>{const saved=cachedCandidate.current;if(!saved)return;const current=read();if(saved.before.sourceMessageId!==current.sourceMessageId||saved.before.sessionId!==current.sessionId||saved.before.epoch!==current.epoch||!replyDraftSessionReady(current.session)){drop();return;}const restored=restoreReplyCandidate(saved,current);if(restored)displayCandidate(restored);else hide();},[input,session,sourceMessageId,tick]);
       async function generate(automatic=false,claim){
        const before=read();
@@ -1113,8 +1138,8 @@ window.__ModuleLoader__.load({
        }
        catch(error){
         if(!current())return;
-        if(automatic&&String(error?.message??error).includes('already-attempted')){record('already-attempted');return;}
-        record('failed');setMessage(t('生成失败，请检查建议模型或手动重试。','Generation failed. Check the suggestion model or retry manually.'));
+        const key=replyDraftFailureKey(error);record(key);
+        if(key!=='already-attempted')setMessage(t(...replyFailureMessages[key]));
        }
        finally{if(mounted.current&&flight.current===ticket){flight.current=false;setBusy(false);}}
       }
@@ -1131,7 +1156,7 @@ window.__ModuleLoader__.load({
         setOptions(value);setOptionsError('');setForm({auto:value.auto,delaySeconds:value.delaySeconds,provider:value.provider??'',model:value.model??''});
         // An open settings panel intentionally suspends the idle timer. Resume on save.
         drop();setSettingsOpen(false);setMessage(t('已保存','Saved'));
-       }catch(error){if(mounted.current&&props.sessionId===live.current.sessionId)setMessage(String(error.message??error));}
+       }catch{if(mounted.current&&props.sessionId===live.current.sessionId)setMessage(t('未能保存，请重新打开设置并检查模型。','Save failed. Reopen settings and check the model.'));}
        finally{if(mounted.current)setSaving(false);}
       }
          const help=t('独立low请求，默认推荐Luna，可能收费；Tab采纳，输入时隐藏，删空恢复，不自动发送。','Separate low request, preferring Luna; may incur charges. Tab accepts; typing hides; clearing restores; never sends.');
@@ -1202,7 +1227,7 @@ window.__ModuleLoader__.load({
           let stopped=false;let pollTimer;let lastReport=0;
           activity=installChatActivity(ctx.locale,{onDiagnostic:value=>{
             if(stopped||Date.now()-lastReport<5000)return;lastReport=Date.now();
-            call('client-report',{runtime:{...value,build:'atelier-1.8.0-dev.9'}}).catch(error=>console.error('[atelier] client diagnostic:',error));
+            call('client-report',{runtime:{...value,build:'atelier-1.8.0-dev.10'}}).catch(error=>console.error('[atelier] client diagnostic:',error));
           }});
           async function refreshDisplay(){
             try{const display=await call('display');if(!stopped){activity.configure(display);updateSidebar(display);}}catch(error){console.error('[atelier] display settings:',error);}
@@ -1222,7 +1247,7 @@ window.__ModuleLoader__.load({
           const[stop,setStop]=React.useState(null);const hotRef=React.useRef(new Set());hotRef.current=new Set(options.snap?Object.values(summaries??{}).filter(row=>sessionRecency(row,now).hot).map(row=>row.id):[]);
           React.useEffect(()=>observeRecentStops(document,()=>hotRef.current,setStop),[]);
           const result=React.useMemo(()=>recentSessionStyles(Object.values(summaries??{}),now,options,stop),[summaries,now,options,stop]);
-          React.useEffect(()=>{call('client-report',{runtime:{build:'atelier-1.8.0-dev.9',sidebar:{recent:result.recent,hot:result.hot,marks:options.marks,snap:options.snap,mode:result.mode}}}).catch(error=>console.error('[atelier] sidebar diagnostic:',error));},[result.recent,result.hot,options]);
+          React.useEffect(()=>{call('client-report',{runtime:{build:'atelier-1.8.0-dev.10',sidebar:{recent:result.recent,hot:result.hot,marks:options.marks,snap:options.snap,mode:result.mode}}}).catch(error=>console.error('[atelier] sidebar diagnostic:',error));},[result.recent,result.hot,options]);
           return h('style',{'data-atelier-sidebar':'recent-v1'},result.css);
         }
         function ActivityMonitor(props){
@@ -1328,7 +1353,7 @@ window.__ModuleLoader__.load({
           React.useEffect(()=>{setOpened(null);},[props.sessionId]);
           const clickable=kind=>({onClick:openDetails(kind),expanded:opened?.kind===kind,controls:popoverId});
           React.useEffect(()=>{
-            call('client-report',{runtime:{build:'atelier-1.8.0-dev.9',footer:{mode:'metrics-only',iconCount:8,speed:speed?.label??'—',family:modelFamily(model),model,input:compactNumber(usage.inputTokens),output:compactNumber(usage.outputTokens),cache:compactNumber(usage.cacheReadTokens),elapsed:compactDuration(elapsed),cost:costs,animation:modelFamily(model)==='gpt'?'orbital':'model-icon',clickable:true,popoverKind:opened?.kind??'',popoverNative:typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype.showPopover==='function'}}}).catch(error=>console.error('[atelier] footer diagnostic:',error));
+            call('client-report',{runtime:{build:'atelier-1.8.0-dev.10',footer:{mode:'metrics-only',iconCount:8,speed:speed?.label??'—',family:modelFamily(model),model,input:compactNumber(usage.inputTokens),output:compactNumber(usage.outputTokens),cache:compactNumber(usage.cacheReadTokens),elapsed:compactDuration(elapsed),cost:costs,animation:modelFamily(model)==='gpt'?'orbital':'model-icon',clickable:true,popoverKind:opened?.kind??'',popoverNative:typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype.showPopover==='function'}}}).catch(error=>console.error('[atelier] footer diagnostic:',error));
           },[model,usage.inputTokens,usage.outputTokens,usage.cacheReadTokens,running,costs,speed?.label,opened?.kind]);
           return h('div',{className:'atelier atelier-dock','data-atelier-footer':'metrics-only','data-model-family':modelFamily(model)},
             h('button',{type:'button',className:'atelier-cell model','data-metric-tip':`${t('model')}: ${model}`,'aria-label':`${t('model')}: ${model}, ${provider}`,'aria-haspopup':'dialog','aria-expanded':opened?.kind==='model','aria-controls':opened?.kind==='model'?popoverId:undefined,onClick:openDetails('model')},h(ModelGlyph,{model,running}),h('span',{className:'atelier-value'},model),h('span',{className:'atelier-provider'},provider)),

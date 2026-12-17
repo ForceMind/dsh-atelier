@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeStyleState,updateStyle,styleView,styleOperation} from './reply-style.mjs';
+import {normalizeStyleState,updateStyle,styleView,styleOperation,OPENERS} from './reply-style.mjs';
 
 const fresh=()=>styleOperation(undefined,'enable');
 const write=(s,intent,text)=>updateStyle(s,intent,text,{edited:true});
@@ -60,6 +60,17 @@ test('Chinese and English brevity boundaries; opener recognition needs actual pr
   assert.equal(learn('先看看是否可以').opener,undefined);
   assert.equal(learn('就按这个计划做').opener,'就按这个');
   assert.equal(hints(write(fresh(),'plan','就按这个计划做'))[0].opener,undefined);
+});
+
+test('short confirmations use only frozen scene openers and preserve v1 counters',()=>{
+  const old={version:1,enabled:true,scenes:{advance:{written:{short:2},adopted:{},openers:{'接着':2}}}};
+  assert.deepEqual(normalizeStyleState(old),old);
+  assert.ok(Object.isFrozen(OPENERS)&&Object.values(OPENERS).every(Object.isFrozen));
+  for(const [intent,text,opener] of [['plan','好的 开始','好的'],['plan','可以，执行','可以'],['advance','进入第二阶段','进入'],['advance','好的继续','好的'],['advance','可以继续','可以']]){
+    const s=write(write(fresh(),intent,text),intent,text);
+    assert.deepEqual(hints(s),[{intent,brevity:'short',opener}]);
+    assert.ok(!JSON.stringify(s).includes(text));
+  }
 });
 
 test('normalization accepts only strict schema, known dimensions and bounded own numeric data',()=>{

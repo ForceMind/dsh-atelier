@@ -35,15 +35,51 @@ function compatible(o,text){
     default: return false;
   }
 }
-function authoredScene(text,source){
-  // Deliberately small: unknown or mixed intent does not train a profile. The
-  // just-observed model turn must actually be waiting for this kind of reply.
-  const body=source.content.filter(b=>b.type==='text').map(b=>b.text).join('\n').slice(-1200);
-  if(text.length>240||/[?？\n\r]/u.test(text)||/(?:但是|不过|如果|尚未|未通过|不通过|失败)|\b(?:but|unless|if|failed|rejected)\b/iu.test(text))return null;
-  const line=canonical(text);
-  if(/验收|\b(?:review|acceptance)\b/iu.test(body)&&/^(?:(?:这项|这步|本项|本次)?(?:验收)?通过|accepted|approved|looks good)$/iu.test(line))return 'accept';
-  if(/方案|计划|\b(?:plan|proposal)\b/iu.test(body)&&/[?？]|请确认|等你确认|awaiting|please confirm/iu.test(body)&&/^(?:(?:可以[,， ]*)?(?:就)?按(?:这套|这个|该)(?:方案|计划)(?:来|做|实施|执行)?|(?:use|follow|go ahead with) (?:this|that|the) (?:plan|proposal))$/iu.test(line))return 'plan';
-  return null;
+// Check whole turns, not just the last question: the operation or a caveat
+// may be in an earlier block. Uninspectable or oversized turns fail closed.
+const sensitive=/发布|上线|部署|推送|提交|删除|删掉|移除|清空|清除|覆盖|重置|销毁|付款|支付|购买|转账|下单|扣费|授权|授予|权限|公开|外发|发送|上传|凭据|密钥|密码|令牌|安装|卸载|迁移|启动宿主|启动浏览器|生产环境|不可逆|\b(?:publish|deploy|push|commit|delete|drop|erase|wipe|remove|overwrite|reset|payment|pay|buy|purchase|grant|authorize|permission|credential|password|token|secret|api key|install|uninstall|migrate|send|upload|production|start the host|launch the browser)\b/iu;
+const uncertain=/```|示例|举例|假设|模拟|请回复|失败|不通过|未通过|未完成|尚未|暂停|取消|(?<!要)不要|无需|不用|不必|拒绝|还没|先别|暂不|不需要|不能|不可以|未获|\b(?:example|hypothetical|failed|rejected|cancelled|not|never|don't|unless)\b/iu;
+function evidence(rows,index,exclude){
+  const blocks=rows[index].content.filter(b=>b?.type==='text');
+  if(!blocks.every(b=>string(b.text,16000)))return null;
+  const body=blocks.map(b=>b.text).join('\n').normalize('NFKC').trim();
+  if(body.length>16000||sensitive.test(body)||uncertain.test(body))return null;
+  let prior='';
+  for(let i=index-1;i>=0;i--){
+    const m=rows[i];if(replyMetadata(m)||m?.role==='tool'||m?.role==='assistant')continue;
+    if(!human(m)||!plainText(m))return null;
+    const request=plainText(m).normalize('NFKC');
+    if(sensitive.test(request)||uncertain.test(request))return null;
+    if(!exclude.has(m.id))prior=request;
+    break;
+  }
+  return {body,prior};
+}
+const stage=/下一阶段|下个阶段|下一步|第[一二三四五六七八九十0-9]{1,3}阶段/u;
+function authoredScene(text,{body,prior}){
+  // Only a terminal decision request qualifies. A topic mention plus an
+  // unrelated question, or two independent questions, is not evidence.
+  if(text.length>240||/[?？\n\r]/u.test(text)||/\?[\s\S]*\S/u.test(body))return null;
+  const line=canonical(text), ask=body.replace(/[。.!?]+$/u,'').split(/[。.!?\n]/u).at(-1).trim();
+  const review=/(?:请(?:你|您)?|等待?(?:你|您|用户)(?:的)?|可以|现在)验收(?:一下|吗)?$|\b(?:ready for|please|awaiting|waiting for) (?:your )?(?:review|acceptance)$/iu.test(ask);
+  const next=ask.split(/[,;:]/u).at(-1).match(stage)?.[0];
+  const waiting=/(?:请(?:你|您)?确认|等待?(?:你|您|用户)(?:的)?确认|(?:是否|能否|要不要)(?:可以)?(?:按|开始|执行|进入|继续|实施|采用)|\b(?:please confirm|awaiting (?:your )?(?:approval|confirmation)|shall I|should I)\b)/iu.test(ask)||body.endsWith('?')&&/(?:可以|开始|执行|进入|继续|实施|做|吗)/u.test(ask);
+  if(review){
+    if(waiting||next)return null;
+    return /^(?:(?:好的?|可以)[, ]*)?(?:(?:这项|这步|本项|本次)?(?:验收)?通过了?|可以了|accepted|approved|looks good)$/iu.test(line)?'accept':null;
+  }
+  if(!waiting)return null;
+  const reply=line.replace(/^(?:好的?|可以|ok(?:ay)?)[, ]*/u,'');
+  if(next){
+    // The assistant cannot establish the next step on its own.
+    if(/[?？]|如果|考虑|是否|建议|等我通知|别|不|禁止/u.test(prior)||!/(?:进入|开始|继续|推进)/u.test(ask))return null;
+    if(!new RegExp(`(?:进入|开始|继续|推进|再做|接着做) *${next}|${next} *(?:做|处理|核对|检查|开始|继续)`,'u').test(prior))return null;
+    return ['开始','继续','执行',next,`进入${next}`,`开始${next}`,`继续${next}`,`继续做${next}`].includes(reply)?'advance':null;
+  }
+  const plan=/方案|计划|\b(?:plan|proposal)\b/iu;
+  if(!plan.test(body)||/验收|还是|或者|是否正确|有没有|是否完整/u.test(ask))return null;
+  if(!plan.test(ask)&&!/开始|执行|实施|采用|\b(?:proceed|start)\b/iu.test(ask)&&!/^(?:请确认|等你确认|please confirm)$/iu.test(ask))return null;
+  return /^(?:开始|执行|开始执行|开始实施|开始吧|执行吧|(?:就)?按(?:这套|这个|该)(?:方案|计划)(?:来|做|实施|执行)?|(?:use|follow|go ahead with) (?:this|that|the) (?:plan|proposal))$/iu.test(reply)?'plan':null;
 }
 export function createReplyFeedback({onSample=()=>{},now=Date.now,newId=randomUUID}={}){
   const sessions=new WeakMap();
@@ -72,29 +108,37 @@ export function createReplyFeedback({onSample=()=>{},now=Date.now,newId=randomUU
     if(event==='inserted')o.inserted=true;else s.offer=null;
     return true;
   }
-  function observed(session,m){if(model(m)){const s=state(session);s.observedSource=m.id;s.offer=null;}}
-  function generated(session,sourceId){const s=state(session);if(s.observedSource===sourceId)s.observedSource=null;s.offer=null;}
+  function observed(session,m){
+    if(!model(m)||!string(m.id,256))return;
+    const s=state(session);
+    if(s.generatedSource===m.id)return; // Late/replayed notifications cannot reclassify a draft as authored.
+    s.observedSource=m.id;s.offer=null;
+  }
+  function generated(session,sourceId){const s=state(session);s.generatedSource=sourceId;if(s.observedSource===sourceId)s.observedSource=null;s.offer=null;}
   function committed(session,m){
     const s=sessions.get(session),o=s?.offer;
     if(!s||!human(m))return;
     const observedSource=s.observedSource;s.observedSource=null;s.offer=null;
     if(!string(m.id,256))return;
     const text=plainText(m);if(!text)return;
-    const rows=session.deriveMessages(), index=previousDialogue(rows),tail=rows[index],source=rows[previousDialogue(rows,index)];
+    const rows=session.deriveMessages(), index=previousDialogue(rows),tail=rows[index],sourceIndex=previousDialogue(rows,index),source=rows[sourceIndex];
     if(tail?.id!==m.id||!human(tail)||plainText(tail)!==text||!model(source))return;
     if(!o){
       if(!observedSource||observedSource!==source.id)return;
-      const intent=authoredScene(text,source);if(intent)onSample(intent,text,{edited:true});
+      const context=evidence(rows,sourceIndex,s.exclude);
+      const intent=context&&authoredScene(text,context);if(intent)onSample(intent,text,{edited:true});
       return;
     }
     if(!o.inserted||!fresh(o)||source.id!==o.sourceId)return;
-    const same=canonical(text)===canonical(o.text);
+    const wording=s=>canonical(s).replace(/[,\s]+/gu,'');
+    const same=wording(text)===wording(o.text);
+    const context=evidence(rows,sourceIndex,s.exclude);
     // An insertion alone is not evidence that the final words express this
     // intent. Never attribute negative feedback, new tasks or ambiguous edits.
-    if(!same&&!compatible(o,text))return;
+    if(!same&&(!context||(!compatible(o,text)&&authoredScene(text,context)!==o.intent)))return;
     remember(s.scopeAliases,m.id,o.task,128);
     if(same)remember(s.exclude,m.id,true,256);
-    if(o.intent!=='visibility')onSample(o.intent,text,{edited:!same});
+    if(context&&o.intent!=='visibility'&&![text,o.target,o.text].some(t=>sensitive.test(t)||uncertain.test(t)))onSample(o.intent,text,{edited:!same});
   }
   return {offer,feedback,observed,generated,committed,excludeIds:session=>new Set(sessions.get(session)?.exclude.keys()??[])};
 }

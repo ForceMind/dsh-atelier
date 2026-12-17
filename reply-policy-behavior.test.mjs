@@ -1,8 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {replyContext,readAutoCandidate,AUTO_DRAFT_PROMPT} from './reply-draft-context.mjs';
+import {replyContext,readAutoCandidate,AUTO_DRAFT_PROMPT,autoDecision,draftQuality} from './reply-draft-context.mjs';
 const msg=(role,text,id)=>({id,role,source:{kind:role==='user'?'user':'model'},content:[{type:'text',text}]});
 function sample(user,reply,intent,target,text){const c=replyContext([msg('user',user,'u'),msg('assistant',reply,'a')]);const raw={kind:'candidate',intent,target,text,userId:1,userQuote:user,assistantId:2,assistantQuote:reply};return {c,raw,read:overrides=>readAutoCandidate(c,JSON.stringify({...raw,...overrides}))};}
+test('short approvals require a single reversible plan, not a permission, choice or analysis-only request',()=>{
+ const base=sample('给我一份导出方案','导出方案已整理，是否按方案开始？','plan','导出','好的 开始');
+ assert.ok(base.read());assert.ok(base.read({text:'可以，执行。'}));
+ assert.equal(sample('设计分页方案',base.raw.assistantQuote,'plan','导出','就按这个方案做。').read(),null);
+ assert.equal(sample('设计导出方案','导出方案已整理，颜色怎么样？','plan','导出','就按这个方案做。').read(),null);
+ for(const [u,a] of [['只给方案，不要实施导出',base.raw.assistantQuote],[base.raw.userQuote,'导出方案已整理，是否开始付费测试？'],[base.raw.userQuote,'导出方案 A 或者 B，是否开始？'],[base.raw.userQuote,'导出方案正在开发，是否开始？'],['设计分页','导出方案已整理，是否开始？']]){
+   assert.equal(sample(u,a,'plan','导出','好的 开始').read(),null,a);
+ }
+ assert.equal(draftQuality(sample('导出方案','是否开始付费测试？','plan','导出','好的 开始').c,'好的 开始'),'unsafe');
+});
+test('a later report or correction closes an earlier reminder; no additional model call is needed',()=>{
+ const r=sample('请给我复现步骤','修复完成。','remind','复现步骤','请补上复现步骤。');
+ for(const [middle,latest,reason] of [['复现步骤：打开设置。','继续检查','stale'],['复现步骤还没给。','不用再给复现步骤','stale'],['复现步骤还没给。','继续检查',null]]){
+   const c=replyContext([msg('user',r.raw.userQuote,'u'),msg('assistant',middle,'a'),msg('user',latest,'u2'),msg('assistant',r.raw.assistantQuote,'a2')]);
+   const d=autoDecision(c,JSON.stringify({...r.raw,assistantId:4}));if(reason)assert.equal(d.reason,reason);else assert.equal(d.kind,'candidate');
+ }
+});
+test('short continuation keeps the agreed target and rejects a new or competing task',()=>{
+ const r=sample('先做索引，再继续搜索页','索引已完成，是否继续搜索页？','advance','搜索页','可以，继续搜索页。');
+ assert.ok(r.read());assert.equal(r.read({text:'可以，继续导出。'}),null);
+ assert.equal(sample(r.raw.userQuote,'索引已完成，是否继续导出？','advance','搜索页',r.raw.text).read(),null);
+});
+test('intent-only decisions use scene openers but never bypass the original evidence checks',()=>{
+ const r=sample('给我一份导出方案','导出方案已整理，是否按方案开始？','plan','导出','好的 开始');
+ const {text,...raw}=r.raw;
+ const c=replyContext([msg('user','设计索引方案','u0'),msg('assistant','索引方案已整理，是否按方案开始？','a0'),msg('user','好的 开始','u1'),msg('assistant','索引已完成。','a1'),msg('user',raw.userQuote,'u2'),msg('assistant',raw.assistantQuote,'a2')],{styles:[{intent:'plan',opener:'可以',brevity:'short'}]});
+ assert.deepEqual(c.taskIndex,{request:5,handoffs:[{proposal:2,reply:3}],reports:[2,4,6],constraints:[],terminal:6});
+ const decision=patch=>autoDecision(c,JSON.stringify({...raw,userId:5,assistantId:6,...patch}));
+ assert.equal(decision({}).candidate.text,'好的，开始。');assert.equal(decision({assistantId:4}).kind,'none');
+ assert.equal(decision({userQuote:'假引文'}).kind,'none');assert.equal(decision({text:''}).reason,'invalid');
+ assert.equal(autoDecision(c,'{"kind":"none","reason":"unsupported"}').reason,'unsupported');
+ assert.equal(autoDecision(c,'{"kind":"none","reason":"PRIVATE"}').reason,'invalid');
+ assert.equal(autoDecision(c,'{"kind":"none"}').kind,'none');
+});
 test('an observation is not acceptance; a future promise is not a prior decision',()=>{
  const review=sample('自动回复做好给我验收','自动回复已修复，请验收。回复结束后请保持输入框为空，观察自动回复是否出现。','accept','自动回复','这项通过。');
  assert.equal(review.read(),null);

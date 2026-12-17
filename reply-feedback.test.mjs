@@ -84,15 +84,61 @@ test('only bounded same-scene rewrites learn wording; ambiguous or changed decis
 });
 
 test('an independently written acceptance learns only after an observed source with no generated offer',()=>{
-  for(const branch of ['authored','manual-generated','unobserved','changed-intent']){
+  for(const branch of ['authored','manual-generated','late-observer','unobserved','changed-intent']){
     const rows=[assistant('a')],samples=[];
     const session={deriveMessages:()=>rows},ledger=createReplyFeedback({onSample:(...args)=>samples.push(args)});
     if(branch!=='unobserved')ledger.observed(session,rows[0]);
     if(branch==='manual-generated')ledger.generated(session,'a');
+    if(branch==='late-observer'){ledger.generated(session,'a');ledger.observed(session,rows[0]);}
     const m=user('u',branch==='changed-intent'?'先别验收。':'验收通过。');rows.push(m);ledger.committed(session,m);
     assert.equal(samples.length,branch==='authored'?1:0,branch);
     ledger.committed(session,m);assert.equal(samples.length,branch==='authored'?1:0);
   }
+});
+
+function authored(prompt,text,prior='请先给出排版方案。'){
+  const source=assistant('a');source.content[0].text=prompt;
+  const rows=[user('before',prior),source],samples=[];
+  const session={deriveMessages:()=>rows},ledger=createReplyFeedback({onSample:(...args)=>samples.push(args)});
+  ledger.observed(session,source);
+  const m=user('reply',text);rows.push(m);ledger.committed(session,m);
+  return samples;
+}
+
+test('short directives require a matching explicit pending decision',()=>{
+  for(const [prompt,text,intent,prior] of [
+    ['排版方案已列出。是否开始？','好的 开始','plan'],
+    ['请确认是否按这个计划执行。','可以，执行！','plan'],
+    ['方案已拟好，等你确认。','好的开始','plan'],
+    ['排版已完成，请验收。','好的，验收通过。','accept'],
+    ['第一阶段已完成。是否进入第二阶段？','可以，进入第二阶段。','advance','做完第一阶段再进入第二阶段。'],
+    ['第一阶段已完成，要不要进入第二阶段？','好的 开始','advance','做完第一阶段再进入第二阶段。'],
+    ['可以继续下一阶段吗？','好的 继续','advance','按约定继续下一阶段。'],
+  ])assert.deepEqual(authored(prompt,text,prior),[[intent,text,{edited:true}]],prompt);
+});
+
+test('sensitive, mixed, negated, unsolicited and non-decision turns do not train',()=>{
+  const plan='方案已列出，是否开始？';
+  for(const [prompt,text='好的 开始',prior] of [
+    ['部署生产环境。'+'说明'.repeat(700)+plan],['方案已列出，是否开始删除旧文件？'],
+    ['请确认是否执行付款计划。'],[plan,'可以，执行','请给我删除账户的计划。'],
+    ['方案已拟好。需要补充文档吗？'],['方案已拟好，可以开始。'],['方案执行失败。请确认是否开始。'],
+    ['示例：请确认这个方案。'],['方案已拟好。需要改吗？是否开始？'],['验收标准见上。','验收通过。'],
+    ['是否进入下一阶段？','继续下一阶段。'],['是否进入第二阶段？','进入第二阶段。','只做第一阶段。'],
+    ['是否进入第二阶段？','进入第二阶段。','不要进入第二阶段。'],
+    [plan,'好的，先别开始'],[plan,'可以，执行？'],[plan,'可以，执行，顺便改别的'],[plan,'好的'],
+  ])assert.deepEqual(authored(prompt,text,prior),[],prompt);
+});
+
+test('sensitive insertions never train, punctuation-only edits remain weak',()=>{
+  const p={intent:'plan',target:'排版',text:'可以，执行。'};
+  for(const reply of ['可以，执行。','就按这个方案做。']){
+    const f=fixture(p);f.rows[1].content[0].text='请确认是否执行删除方案。';
+    f.feedback('inserted');f.commit(reply);assert.deepEqual(f.samples,[]);
+  }
+  const f=fixture(p);f.feedback('inserted');f.commit('可以 执行！');
+  assert.deepEqual(f.samples,[['plan','可以 执行！',{edited:false}]]);
+  assert.ok(f.ledger.excludeIds(f.session).has('u1'));
 });
 
 test('dismissed or consumed task intent cannot recur with a renamed target after progress',()=>{

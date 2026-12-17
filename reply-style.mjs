@@ -1,12 +1,13 @@
 // Pure local preferences. The caller must supply only a confirmed user send;
 // insertion/visibility/clicks are not feedback. No text, IDs or timestamps survive.
-const OPENERS = Object.freeze({
+export const OPENERS = Object.freeze({
   plan: ['就按这套', '就按这个', '可以', '好的', 'sounds good', 'okay', 'ok'],
   accept: ['验收通过', '这项通过', '通过', '可以', '好的', 'looks good', 'approved', 'okay', 'ok'],
-  advance: ['接着', '继续', '下一步', '先', 'next', 'continue', 'go ahead'],
+  advance: ['接着', '继续', '下一步', '先', 'next', 'continue', 'go ahead', '好的', '可以', '进入', '开始', 'ok', 'okay'],
   remind: ['先把', '再把', '请', '把', 'please', 'also'],
   answer: ['之前说过', '先', '不用', '只要', 'yes', 'no', 'only'],
 });
+for (const words of Object.values(OPENERS)) Object.freeze(words);
 const INTENTS = Object.keys(OPENERS);
 const BINS = ['short', 'medium'];
 const MAX_COUNT = 64, MAX_INPUT = 2048;
@@ -69,7 +70,8 @@ function fixedOpener(intent,text) {
     const rest = lower.slice(key.length);
     if (!rest || /^[\s\p{P}]/u.test(rest)) return true;
     // Chinese instructions commonly start with these words without a space.
-    return ['就按这套','就按这个','接着','继续','先','先把','再把','请','把','不用','只要'].includes(key) && /^\p{Script=Han}/u.test(rest);
+    if (['好的','可以'].includes(key)) return /^(?:开始|执行|继续|进入|按|验收|通过)/u.test(rest);
+    return ['就按这套','就按这个','接着','继续','下一步','进入','开始','先','先把','再把','请','把','不用','只要'].includes(key) && /^\p{Script=Han}/u.test(rest);
   });
 }
 

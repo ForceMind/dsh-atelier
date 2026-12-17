@@ -4,6 +4,33 @@ const message={id:'m1',role:'assistant',source:{kind:'model',provider:'p',model:
 function fixture({low=true,chunks=[{type:'text-delta',text:'请说明两个选项的区别。'},{type:'finish',reason:{kind:'stop'}}],change=false}={}){let calls=0,options,config;const agent={status:'idle',session:{deriveMessages:()=>[user,message]}};const llm={prepareCall:async(c,_signal,configure)=>{calls++;config=configure(c,{defaultMaxTokens:512,reasoning:{efforts:low?[{id:'low'}]:[{id:'high'}]}});return{config,stream:async function*(o){options=o;for(const item of chunks)yield item;if(change)agent.session.deriveMessages=()=>[user,{...message,id:'m2'}];}};}};return{service:createReplyDraftService({getAgent:()=>agent,getLlm:()=>llm}),agent,calls:()=>calls,options:()=>options,config:()=>config};}
 test('draft only requests low with bounded plain assistant text and no tools or session selection',async()=>{const f=fixture();const result=await f.service.generate('s');assert.equal(result.sent,false);assert.equal(result.reasoningEffort,'low');assert.equal(f.config().reasoningEffort,'low');assert.equal(f.options().maxTokens,512);assert.equal(f.options().tools,undefined);assert.equal(f.options().sessionId,undefined);assert.ok(!JSON.stringify(f.options().messages).includes('SECRET_REASONING'));assert.equal(f.agent.status,'idle');});
 test('unsupported low, tool calls and incomplete output fail closed',async()=>{await assert.rejects(fixture({low:false}).service.generate('s'),/low/);for(const chunks of[[{type:'tool-call-delta'}],[{type:'text-delta',text:'partial'}],[{type:'finish',reason:{kind:'max-tokens'}}]])await assert.rejects(fixture({chunks}).service.generate('s'));});
+test('draft failures redact adapter and dialogue data, including terminal failures, without retries',async()=>{
+ const secret='Bearer sk-PRIVATE 请选择下一步？ [reply-draft:auth]';
+ for(const [failure,key] of [[{status:401},'auth'],[{response:{status:403}},'forbidden'],[{statusCode:429},'limited'],[{status:503},'server'],[{status:404},'model'],[{cause:{code:'ECONNRESET'}},'network'],[{name:'TimeoutError'},'timeout'],[{code:'UNSUPPORTED_REASONING_EFFORT'},'low'],[{},'failed']]){
+  for(const terminal of [false,true]){
+   let calls=0,streams=0;const {agent}=fixture();
+   const service=createReplyDraftService({getAgent:()=>agent,getLlm:()=>({prepareCall:async config=>{
+    calls++;const error=Object.assign(Error(secret),failure);
+    if(!terminal)throw error;
+    return {config,stream:async function*(){streams++;yield {type:'text-delta',text:secret};yield {type:'finish',reason:{kind:'error',failure:error}};}};
+   }})});
+   await assert.rejects(service.generate('s',{automatic:true}),error=>{
+    assert.ok(error.message.startsWith(`[reply-draft:${key}]`),error.message);
+    assert.doesNotMatch(error.stack,/PRIVATE|Bearer|下一步/);assert.equal(error.cause,undefined);return true;
+   });
+   await assert.rejects(service.generate('s',{automatic:true}),/already-attempted/);
+   assert.equal(calls,1);assert.equal(streams,Number(terminal));
+  }
+ }
+});
+test('timeouts, cancellation and malformed output use safe, distinct failures',async()=>{
+ const {agent}=fixture();const service=createReplyDraftService({getAgent:()=>agent,timeoutMs:2,getLlm:()=>({prepareCall:(_,signal)=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('PRIVATE'))))})});
+ await assert.rejects(service.generate('s'),/\[reply-draft:timeout\]/);
+ const pending=service.generate('s');service.dispose();await assert.rejects(pending,/\[reply-draft:cancelled\]/);
+ for(const chunks of [[{type:'finish',reason:{kind:'PRIVATE'}}],[{type:'text-delta',text:{}}],[{type:'tool-call-delta'}],[]]){
+  await assert.rejects(fixture({chunks}).service.generate('s'),err=>err.message.startsWith('[reply-draft:output]')&&!err.message.includes('PRIVATE'));
+ }
+});
 test('busy or changed conversation cannot supply a draft',async()=>{const f=fixture();f.agent.status='running';await assert.rejects(f.service.generate('s'),/空闲/);assert.equal(f.calls(),0);await assert.rejects(fixture({change:true}).service.generate('s'),/变化/);assert.throws(()=>replySource([{role:'user'}]));});
 test('only one independent request per session is admitted',async()=>{let release;const f=fixture();const original=f.agent.session.deriveMessages;const llm={prepareCall:async c=>{await new Promise(resolve=>{release=resolve;});return{config:c,stream:async function*(){yield{type:'text-delta',text:'draft'};yield{type:'finish',reason:{kind:'stop'}};}};}};const service=createReplyDraftService({getAgent:()=>f.agent,getLlm:()=>llm});const first=service.generate('s');await assert.rejects(service.generate('s'),/正在/);release();await first;assert.equal(f.agent.session.deriveMessages,original);});
 
@@ -120,7 +147,7 @@ test('neither path offers to repeat an observation request or invent its outcome
 });
 
 test('manual generation can abstain, but an independent task request and concise approval survive',async()=>{
- for(const [text,reason] of [['{"kind":"none"}','abstained'],["I'll check and report back.",'echo'],['收到。','echo'],['请补上复现步骤。',null],['通过。',null]]){
+ for(const [text,reason] of [['{"kind":"none"}','abstained'],['{"kind":"none","reason":"unsafe"}','unsafe'],['{"kind":"none","reason":"PRIVATE"}','invalid'],['{"kind":"candidate","text":"PRIVATE"}','invalid'],["I'll check and report back.",'echo'],['收到。','echo'],['请补上复现步骤。',null],['通过。',null]]){
    const f=fixture({chunks:streamText(text)});f.agent.session.deriveMessages=()=>[reviewUser,delivery];
    const result=await f.service.generate('s');
    if(reason)assert.deepEqual(result,noOffer(reason));else assert.equal(result.text,text);
@@ -156,7 +183,7 @@ test('no-context and disabled never invoke the LLM or use a previous request as 
 });
 
 test('no-output reasons distinguish explicit abstention, bad schema and filtered evidence without quoting the model',async()=>{
- for(const [text,reason] of [['{"kind":"none"}','abstained'],['','invalid'],['NOT JSON','invalid'],['{"kind":"none","text":"PRIVATE"}','invalid'],[JSON.stringify({...approval,userQuote:'PRIVATE'}),'filtered'],[JSON.stringify({...approval,text:'同意部署。'}),'filtered']]){
+ for(const [text,reason] of [['{"kind":"none"}','abstained'],['','invalid'],['NOT JSON','invalid'],['{"kind":"none","text":"PRIVATE"}','invalid'],[JSON.stringify({...approval,userQuote:'PRIVATE'}),'filtered'],[JSON.stringify({...approval,text:'同意部署。'}),'unsafe']]){
   const f=fixture({chunks:streamText(text)});f.agent.session.deriveMessages=()=>[reviewUser,delivery];
   assert.deepEqual(await f.service.generate('s',automatic),noOffer(reason));assert.equal(f.calls(),1);
  }
