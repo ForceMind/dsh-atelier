@@ -18,7 +18,9 @@
 - **Integration navigation:** links and dependency explanations only, not a completed Suite or replacement for the upstream plugins.
 - **One Host operation path:** the UI, `/atelier` and the `atelier` agent tool use the same settings and log operations.
 
-## 1.8.0 development branch (DSH 0.3.0-rc.2 only, unreleased)
+## 1.8.0 development branch (DSH 0.3 series, unreleased)
+
+dev.6 keeps rc.2 support and admits compatible 0.3 updates starting at rc.3. The model menu and directory contracts were checked on rc.3; the range does not imply testing on future releases.
 
 The flight track sits above a single row with native model and effort controls. Hover for level names, click or release a drag to select, or use Left/Right to preview and Enter to confirm. The track remembers confirmed choices per provider and model in browser-local storage. Returning to a model, reconnecting and forgetting a choice never select a level automatically.
 

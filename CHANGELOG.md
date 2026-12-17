@@ -4,6 +4,7 @@ All notable public-release changes are documented here. Versions follow Semantic
 
 ## [Unreleased] — standalone workbench
 
+- dev.6: fix the rc.2-only engine pin that prevented the entire workbench from loading on DSH 0.3.0-rc.3. Keep rc.2 and accept compatible 0.3 updates without exemptions.
 - Automatic and manual suggestions now share a final check against echoing instructions and promising future feedback. An observation request is not an acceptance checkpoint. A manual request supersedes the still-pending idle generation for the same reply.
 
 - The flight panel remembers only confirmed selections for an exact provider/model pair. Restore to preview or forget the choice without changing the current level. Reconnection discards stale replies.
