@@ -2,7 +2,7 @@ import Schema from '@deepseek-ai/schemastery';
 import { z } from 'zod';
 import {createModelManager} from './model-manager.mjs';
 import {REPLY_CONTEXT_POLICY} from './reply-draft-context.mjs';
-import {normalizeStyleState,styleOperation,styleView,updateStyle} from './reply-style.mjs';
+import {normalizeStyleState,styleOperation,styleView,updateStyle,exampleView,featureView} from './reply-style.mjs';
 import {createReplyDraftService,initReplySource,foldReplySource} from './reply-draft.mjs';
 import { randomUUID } from 'node:crypto';
 import {conversationRequest,outputThroughput} from './ui-format.mjs';
@@ -302,6 +302,7 @@ export async function apply(ctx, config) {
     return resolved;
   }
   let styleState=normalizeStyleState(domain.global.get().replyStyle);
+  const preferencesView=()=>({...styleView(styleState),examples:exampleView(styleState)});
   function changeStyle(transform){
     const operation=saveQueue.then(async()=>{
       const next=transform(styleState);
@@ -309,12 +310,13 @@ export async function apply(ctx, config) {
         await domain.global.set({settings,revision,...next.enabled&&{replyStyle:next}});
         styleState=next;
       }
-      return styleView(styleState);
+      return preferencesView();
     });
     saveQueue=operation.catch(()=>{});return operation;
   }
   const replyDraft=createReplyDraftService({getAgent:id=>ctx.agents.get(id),getLlm:()=>ctx.get('llm'),resolveDraftRoute,
     autoEnabled:()=>settings.replyDraftAuto,readStyles:()=>styleView(styleState).styles,
+    readExamples:()=>exampleView(styleState).items,readFeatures:()=>featureView(styleState),
     onSample:(intent,text,flags)=>{if(styleState.enabled)void changeStyle(state=>updateStyle(state,intent,text,flags)).catch(()=>{storageError='Could not save reply style preferences';});},
   });ctx.effect(()=>()=>replyDraft.dispose());
   ctx.on('session/event',(session,event)=>{
@@ -328,10 +330,14 @@ export async function apply(ctx, config) {
       const action = input.action ?? 'status';
       const sessionId = callerSessionId ?? input.sessionId;
       if(action==='price-audit')return priceAudit(input.currency);
+      if(action==='reply-stats'){
+        if(Object.keys(input).some(k=>!['action','sessionId','reset','preferences'].includes(k)))throw Error('Invalid reply statistics operation');
+        return replyDraft.stats(sessionId,input);
+      }
       if(action==='reply-style'){
-        if(Object.keys(input).some(k=>!['action','op'].includes(k))||!['read','enable','disable','clear'].includes(input.op))throw Error('Invalid reply style operation');
-        if(input.op==='read'){await saveQueue;return styleView(styleState);}
-        return changeStyle(state=>styleOperation(state,input.op));
+        if(Object.keys(input).some(k=>!['action','op','id'].includes(k))||!['read','enable','disable','clear','examples-on','examples-off','remove-example'].includes(input.op))throw Error('Invalid reply style operation');
+        if(input.op==='read'){await saveQueue;return preferencesView();}
+        return changeStyle(state=>styleOperation(state,input.op,input.id));
       }
       if(action==='reply-feedback'){
         if(Object.keys(input).some(k=>!['action','sessionId','sourceMessageId','offerId','event'].includes(k))||!['dismissed','inserted'].includes(input.event))throw Error('Invalid reply feedback');
@@ -384,7 +390,7 @@ export async function apply(ctx, config) {
         const identity = assembly.sections.find(section=>section.name==='harness:identity');
         const extra = assembly.sections.find(section=>section.name==='atelier:instructions');
         const client = ctx.clientModules.graph().entries.find(entry=>entry.id==='dsh-atelier-plugin')??null;
-        return {build:'atelier-1.8.0-dev.10',sessionId,registration:promptState.get(sessionId)??null,
+        return {build:'atelier-1.8.0-dev.11',sessionId,registration:promptState.get(sessionId)??null,
           sections:assembly.sections.map(section=>({name:section.name,chars:section.text.length})),
           identity:identity?.text??null,identityMatches:!settings.identityEnabled||identity?.text===settings.identityText,
           extraMatches:extra?.text===settings.extraPrompt,toolCount:assembly.tools.length,
@@ -425,7 +431,7 @@ export async function apply(ctx, config) {
         const state = promptState.get(sessionId);
         const graphEntry = ctx.clientModules.graph().entries.find(entry=>entry.id==='dsh-atelier-plugin');
         const conversationRows=recentRequests.filter(r=>r.purpose==null||r.purpose==='conversation');
-        return {build:'atelier-1.8.0-dev.10',stats,cost:costOf(stats),cache:cacheWindow(conversationRows),live,last:last ? summarize(last) : null,lastCompleted:lastCompleted?summarize(lastCompleted):null,speed:speedRecord?{...outputThroughput(speedRecord),requestId:speedRecord.id,provider:speedRecord.provider,model:speedRecord.model,endedAt:speedRecord.endedAt,scope:'latest-completed-conversation-request'}:null,thought:thoughtRecord?summarize(thoughtRecord):null,storageError,revision,
+        return {build:'atelier-1.8.0-dev.11',stats,cost:costOf(stats),cache:cacheWindow(conversationRows),live,last:last ? summarize(last) : null,lastCompleted:lastCompleted?summarize(lastCompleted):null,speed:speedRecord?{...outputThroughput(speedRecord),requestId:speedRecord.id,provider:speedRecord.provider,model:speedRecord.model,endedAt:speedRecord.endedAt,scope:'latest-completed-conversation-request'}:null,thought:thoughtRecord?summarize(thoughtRecord):null,storageError,revision,
           prompt:{...state,warnings:promptWarnings.get(sessionId)??[]},
           client:graphEntry??null,
           display:{phrases:settings.phrases,rotationSeconds:settings.rotationSeconds,captureEnabled:settings.captureEnabled,chatDynamicLabels:settings.chatDynamicLabels,replyDraftAuto:settings.replyDraftAuto,replyDraftDelaySeconds:settings.replyDraftDelaySeconds}};
@@ -469,13 +475,16 @@ export async function apply(ctx, config) {
   });
   ctx.tools.register({
     name:'atelier', description:'查看工作台用量、cache与本会话日志，管理设置和模型容量。price-audit 只读核对已注册模型的价格缺口，不试调模型。effort-preview 仅预览所选模型的缺失档位；仅在用户确认准确的渠道、模型和映射后用 effort-apply 写入并核验，不代替上游能力验证。reply-models 只读列出可选草稿模型及 Luna 推荐；reply-options 读取或保存自动草稿与独立模型设置。reply-draft 用草稿模型发起一次 low 短请求（可能收费），仅返回用户回复草稿，不发送消息或修改正常会话模型。日志按需分页。',
-    parameters:{type:'object',properties:{action:{type:'string',enum:['status','settings','save','logs','get','diagnose','display','cache','price-audit','reply-models','reply-options','reply-draft','models','model-preview','model-apply','effort-preview','effort-apply']},replyOptions:{type:'object',properties:{auto:{type:'boolean'},delaySeconds:{type:'integer',minimum:0,maximum:60},provider:{type:'string',maxLength:200,description:'与 model 同时提供，必须是 reply-models 中的精确渠道 ID；均为空时自动推荐 Luna；省略整对保留当前选择。'},model:{type:'string',maxLength:300,description:'与 provider 同时提供，必须是 reply-models 中该渠道的精确模型 ID。'}},required:['auto','delaySeconds'],dependentRequired:{provider:['model'],model:['provider']},additionalProperties:false,description:'reply-options：省略时读取 {auto,delaySeconds,revision,provider,model,resolved}；更新须传读取的 revision。resolved 是可用的草稿路由或 null。'},automatic:{type:'boolean',description:'reply-draft：true 为自动请求，同会话同来源消息最多尝试一次（失败也计入）；手动请求省略。'},sourceMessageId:{type:'string',minLength:1,description:'reply-draft：可选的最近助手消息 ID；变化时拒绝请求。'},provider:{type:'string',description:'models、model-preview、effort-preview、effort-apply 的精确渠道 ID。'},
+    parameters:{type:'object',properties:{action:{type:'string',enum:['status','settings','save','logs','get','diagnose','display','cache','price-audit','reply-stats','reply-models','reply-options','reply-draft','models','model-preview','model-apply','effort-preview','effort-apply']},replyOptions:{type:'object',properties:{auto:{type:'boolean'},delaySeconds:{type:'integer',minimum:0,maximum:60},provider:{type:'string',maxLength:200,description:'与 model 同时提供，必须是 reply-models 中的精确渠道 ID；均为空时自动推荐 Luna；省略整对保留当前选择。'},model:{type:'string',maxLength:300,description:'与 provider 同时提供，必须是 reply-models 中该渠道的精确模型 ID。'}},required:['auto','delaySeconds'],dependentRequired:{provider:['model'],model:['provider']},additionalProperties:false,description:'reply-options：省略时读取 {auto,delaySeconds,revision,provider,model,resolved}；更新须传读取的 revision。resolved 是可用的草稿路由或 null。'},automatic:{type:'boolean',description:'reply-draft：true 为自动请求，同会话同来源消息最多尝试一次（失败也计入）；手动请求省略。'},sourceMessageId:{type:'string',minLength:1,description:'reply-draft：可选的最近助手消息 ID；变化时拒绝请求。'},provider:{type:'string',description:'models、model-preview、effort-preview、effort-apply 的精确渠道 ID。'},
       currency:{type:'string',enum:['USD','CNY'],description:'price-audit：只读核对已注册模型与生效规则，默认当前币种。'},
       modelIds:{type:'array',items:{type:'string',minLength:1},minItems:1,uniqueItems:true,description:'effort-preview：该渠道下明确选中且可补缺的模型 ID。'},
       efforts:{type:'object',minProperties:1,additionalProperties:false,properties:Object.fromEntries(['minimal','low','medium','high','xhigh','max'].map(id=>[id,{type:'string',minLength:1}])),description:'effort-preview：仅提供已核实的思考档位及对应 API 值；不支持 off。'},
       changes:{type:'object',properties:{contextWindow:{type:'integer',minimum:1,maximum:10000000},maxTokens:{type:'integer',minimum:1,maximum:10000000}},additionalProperties:false,description:'model-preview 要覆盖的容量字段，未传字段保持不变。'},previewId:{type:'string',description:'model-apply / effort-apply 使用同类型预览 ID，一次有效，限 5 分钟；effort-apply 需同时提供原渠道。'},sessionId:{type:'string'},id:{type:'string'},view:{type:'string',enum:['json','text','chunks','response']},offset:{type:'integer'},limit:{type:'integer'},revision:{type:'integer'},settings:{type:'object',description:'save 时传完整设置；先用 settings 读取版本。'}},required:['action']},
     output:{schema:{},render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}]},
-    async execute(args,exec) {return service.operate(args,exec.agent?.id);},
+    async execute(args,exec) {
+      if(args.action==='reply-stats'&&(args.preferences!==undefined||args.reset!==undefined))throw Error('Use the reply panel for preference changes');
+      return service.operate(args,exec.agent?.id);
+    },
     isConcurrencySafe: args=>!['save','model-apply','effort-apply','reply-draft'].includes(args.action)&&!(args.action==='reply-options'&&args.replyOptions!==undefined),
   });
   ctx.commands.register({name:'atelier',description:'显示此会话工作台状态（设置、日志和价格位于工作台视图）',handler:async invocation=>({kind:'success',text:JSON.stringify(await service.operate({action:'status'},invocation.agent.id),null,2)})});

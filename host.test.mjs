@@ -202,6 +202,20 @@ test('Host reply source projection is separate from metric stats and publishes o
   h.feed('alpha',{type:'user/message',data:{role:'user'}});assert.deepEqual(source(),{messageId:null});
   assert.equal((await h.operate({action:'status'},'alpha')).stats.responses,1);
 });
+test('prediction counters cannot cross session boundaries or enable examples',async t=>{
+ const h=await setup(t),tool=h.tools.get('atelier');
+ const preferences={length:'short',tone:'direct'};
+ assert.deepEqual((await h.operate({action:'reply-stats',sessionId:'beta',preferences})).preferences,preferences);
+ const result=await tool.execute({action:'reply-stats',sessionId:'beta'},{agent:h.agents.get('alpha')});
+ assert.equal(result.preferences.length,'auto');assert.equal(result.attempts,0);
+ await assert.rejects(tool.execute({action:'reply-stats',reset:true},{agent:h.agents.get('alpha')}));
+ await assert.rejects(h.operate({action:'reply-stats',sessionId:'alpha',preferences:{...preferences,length:'wrong'}}));
+ assert.equal(h.global.replyStyle,undefined);
+ const style=op=>h.operate({action:'reply-style',op});
+ assert.equal((await style('enable')).examples.enabled,false);assert.equal((await style('examples-on')).examples.enabled,true);
+ assert.equal((await style('examples-off')).enabled,true);assert.equal((await style('disable')).examples.enabled,false);
+ assert.equal(h.global.replyStyle,undefined);
+});
 test('Host forwards automatic source guards and retains failed attempts across options reads',async t=>{
   const h=await setup(t),agent=h.agents.get('alpha');let calls=0;
   agent.status='idle';agent.session.deriveMessages=()=>[{id:'u1',role:'user',source:{kind:'user'},content:[{type:'text',text:'Prepare a plan.'}]},{id:'m1',role:'assistant',source:{kind:'model',provider:'p',model:'m'},content:[{type:'text',text:'reply'}]}];
@@ -227,7 +241,7 @@ test('auto draft abstains or accepts at the agreed checkpoint; only confirmed ed
     const [owner,report]=c.dialogue.slice(-2);
     yield {type:'text-delta',text:JSON.stringify({kind:'candidate',intent:'accept',target:'模型回读',text:'这项通过。',userId:owner.id,userQuote:owner.text,assistantId:report.id,assistantQuote:report.text})};yield finish();
   }};}};
-  assert.deepEqual(await style('read'),{enabled:false,styles:[]});
+  assert.deepEqual(await style('read'),{enabled:false,styles:[],examples:{enabled:false,items:[]}});
   await style('enable');
   history=[msg('user','uf','整套做好，最后统一验收'),msg('assistant','af',status)];
   assert.equal((await ask()).kind,'none');
@@ -243,8 +257,8 @@ test('auto draft abstains or accepts at the agreed checkpoint; only confirmed ed
   assert.deepEqual((await style('read')).styles,[{intent:'accept',brevity:'short',opener:'验收通过'}]);
   await save(h,{extraPrompt:'fixture'});assert.ok(h.global.replyStyle.enabled);
   assert.doesNotMatch(JSON.stringify(h.global.replyStyle),/模型回读|sent0|sent1|这项通过/);
-  assert.deepEqual(await style('clear'),{enabled:true,styles:[]});
-  assert.deepEqual(await style('disable'),{enabled:false,styles:[]});assert.equal(h.global.replyStyle,undefined);
+  assert.deepEqual(await style('clear'),{enabled:true,styles:[],examples:{enabled:false,items:[]}});
+  assert.deepEqual(await style('disable'),{enabled:false,styles:[],examples:{enabled:false,items:[]}});assert.equal(h.global.replyStyle,undefined);
   assert.deepEqual(await collect(h.stream({...request('alpha'),purpose:'atelier-reply-draft'},upstream([finish()]))),[finish()]);
   assert.equal(h.records.size,0);
 });

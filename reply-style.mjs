@@ -1,5 +1,6 @@
 // Pure local preferences. The caller must supply only a confirmed user send;
-// insertion/visibility/clicks are not feedback. No text, IDs or timestamps survive.
+// insertion/visibility/clicks are not feedback. Basic mode stores counters only.
+import {randomUUID} from 'node:crypto';
 export const OPENERS = Object.freeze({
   plan: ['就按这套', '就按这个', '可以', '好的', 'sounds good', 'okay', 'ok'],
   accept: ['验收通过', '这项通过', '通过', '可以', '好的', 'looks good', 'approved', 'okay', 'ok'],
@@ -26,11 +27,44 @@ function counts(raw, keys, budget=MAX_COUNT) {
 }
 const total = bag => Object.values(bag).reduce((sum,n)=>sum+n,0);
 const scene = () => ({written:{}, adopted:{}, openers:{}});
+const LIMIT=12, TTL=30*86400000;
+// Closed whole utterances: no arbitrary subject, names, project text, identifiers,
+// links, dates, file paths, quoted output, directives or private values.
+const examples={
+  plan:/^(?:(?:好的?|可以)[ ,，]{0,2})?(?:开始|执行|开始执行|开始实施|开始吧|执行吧|(?:就)?按(?:这套|这个|该)(?:方案|计划)(?:来|做|实施|执行)?)$|^(?:use|follow|go ahead with) (?:this|the) (?:plan|proposal)$/iu,
+  accept:/^(?:(?:好的?|可以)[ ,，]{0,2})?(?:(?:这项|这步|本项|本次)?(?:验收)?通过了?|可以了|accepted|approved|looks good)$/iu,
+  advance:/^(?:(?:好的?|可以)[ ,，]{0,2})?(?:继续|开始|执行|(?:开始|进入|继续|接着)(?:做)?(?:下一步|下一项|下一阶段|下个阶段))$|^(?:go ahead|continue|next step)$/iu,
+};
+const eligible=(intent,text)=>typeof intent==='string'&&Object.hasOwn(examples,intent)&&typeof text==='string'&&text.length<=32&&text===text.trim()&&!/[\r\n]/u.test(text)&&examples[intent].test(text.replace(/[.!。！]$/u,''));
+function safeItems(raw){
+  const items=[],now=Date.now();
+  if(!Array.isArray(raw))return items;
+  for(let i=0;i<Math.min(raw.length,LIMIT);i++){
+    const row=Object.getOwnPropertyDescriptor(raw,i)?.value;
+    const id=own(row,'id'),text=own(row,'text'),intent=own(row,'intent'),created=own(row,'created');
+    if(!eligible(intent,text)||!Number.isSafeInteger(created)||created>now||created<=now-TTL)continue;
+    if(typeof id!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(id))continue;
+    if(!items.some(r=>r.id===id||r.text===text&&r.intent===intent))items.push({id,text,intent,created});
+  }
+  return items;
+}
+export function exampleView(state){
+  const next=normalizeStyleState(state);
+  return {enabled:next.examplesEnabled===true,items:(next.items??[]).map(({id,text,intent})=>({id,text,intent}))};
+}
+export function featureView(state){
+  const f=normalizeStyleState(state).features??{};
+  const winner=(a,b)=>{const x=f[a]??0,y=f[b]??0;return x+y<3||x===y?null:x>y?a:b;};
+  return {ending:winner('plain','punctuated'),spacing:winner('spaced','compact')};
+}
 
 /** Normalize untrusted storage into detached, bounded, serializable state. */
 export function normalizeStyleState(raw) {
   if (own(raw,'version') !== 1 || own(raw,'enabled') !== true) return empty(false);
   const state = empty(true), scenes = own(raw,'scenes');
+  const features=counts(own(raw,'features'),['plain','punctuated','spaced','compact']);
+  if(total(features))state.features=features;
+  if(own(raw,'examplesEnabled')===true){state.examplesEnabled=true;state.items=safeItems(own(raw,'items'));}
   for (const intent of INTENTS) {
     const src = own(scenes,intent), written = counts(own(src,'written'),BINS), adopted = counts(own(src,'adopted'),BINS);
     if (!total(written) && !total(adopted)) continue;
@@ -43,10 +77,16 @@ export function normalizeStyleState(raw) {
 }
 
 /** Disable erases all learned preferences. Clear erases them but keeps opt-in. */
-export function styleOperation(state, op) {
+export function styleOperation(state, op, id) {
   if (op === 'disable') return empty(false);
   const normalized = normalizeStyleState(state);
-  if (op === 'clear') return empty(normalized.enabled);
+  if (op === 'clear') return normalized.examplesEnabled?{...empty(true),examplesEnabled:true,items:[]}:empty(normalized.enabled);
+  if (op === 'examples-on')return {...normalized,enabled:true,examplesEnabled:true,items:normalized.items??[]};
+  if (op === 'examples-off'){delete normalized.examplesEnabled;delete normalized.items;return normalized;}
+  if (op === 'remove-example'){
+    if(!normalized.items?.some(r=>r.id===id))throw new TypeError('Example unavailable');
+    normalized.items=normalized.items.filter(r=>r.id!==id);return normalized;
+  }
   if (op === 'enable') return {...normalized,enabled:true};
   throw new TypeError('Unknown reply style operation');
 }
@@ -88,7 +128,17 @@ export function updateStyle(state,intent,text,options={}) {
   const bag = edited ? s.written : s.adopted;
   if (total(bag) >= MAX_COUNT) { halve(bag); if (edited) halve(s.openers); }
   inc(bag,bin);
-  if (edited) { const opener = fixedOpener(intent,clean); if (opener) inc(s.openers,opener); }
+  if (edited) {
+    const opener = fixedOpener(intent,clean); if (opener) inc(s.openers,opener);
+    const f=next.features??={};if(total(f)>MAX_COUNT-2)halve(f);
+    inc(f,/\p{P}$/u.test(clean)?'punctuated':'plain');
+    if(/\p{Script=Han}/u.test(clean))inc(f,/\p{Script=Han} +\p{Script=Han}/u.test(clean)?'spaced':'compact');
+    if(next.examplesEnabled&&eligible(intent,text)){
+      const prior=next.items.find(r=>r.intent===intent&&r.text===text);
+      const item={id:prior?.id??randomUUID(),intent,text,created:Date.now()};
+      next.items=[item,...next.items.filter(r=>r!==prior)].slice(0,LIMIT);
+    }
+  }
   return next;
 }
 

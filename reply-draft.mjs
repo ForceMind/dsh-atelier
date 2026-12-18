@@ -1,4 +1,5 @@
-import {AUTO_DRAFT_PROMPT,REPLY_DRAFT_PROMPT,autoDecision,replyContext,draftQuality,controlCheck} from './reply-draft-context.mjs';
+import {replyContext,predictionContext,estimatePredictionTokens,controlCheck} from './reply-draft-context.mjs';
+import {PREDICTION_PROMPT,predictReply} from './reply-prediction.mjs';
 import {createReplyFeedback,replyMetadata as metadata} from './reply-feedback.mjs';
 const messageId = message => typeof message?.id === 'string' && message.id.trim() ? message.id : null;
 const hasReplyText = message => Array.isArray(message?.content)
@@ -65,11 +66,39 @@ function draftFailureKey(error,fallback){
  }catch{/* Even a malformed adapter error must not escape. */}
  return fallback;
 }
-export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourceRoute,readStyles=()=>[],onSample=()=>{},autoEnabled=()=>true,timeoutMs=30000}){
- const pending=new Map(),automaticAttempts=new Map(),ledger=createReplyFeedback({onSample});
+export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourceRoute,readStyles=()=>[],readExamples=()=>[],readFeatures=()=>({}),onSample=()=>{},autoEnabled=()=>true,timeoutMs=30000}){
+ const pending=new Map(),automaticAttempts=new Map(),metrics=new WeakMap();
+ function counters(session){
+  if(!metrics.has(session))metrics.set(session,{attempts:0,generated:0,inserted:0,dismissed:0,sent:0,edited:0,last:null,preferences:{length:'auto',tone:'adaptive'}});
+  return metrics.get(session);
+ }
+ const ledger=createReplyFeedback({onSample,onOutcome(session,event){const row=metrics.get(session);if(row&&row.sent+row.edited<row.inserted&&['sent','edited'].includes(event))row[event]++;}});
+ function stats(sessionId,{preferences,reset}={}){
+  const session=getAgent(sessionId)?.session;if(!session||closed)throw Error('Session unavailable');
+  const row=counters(session);
+  if(reset!==undefined&&reset!==true||reset&&preferences!==undefined)throw Error('Invalid reset');
+  if(preferences!==undefined){
+   if(!preferences||Object.keys(preferences).length!==2||!['auto','short','normal'].includes(preferences.length)||!['adaptive','direct'].includes(preferences.tone))throw Error('Invalid preferences');
+   row.preferences={length:preferences.length,tone:preferences.tone};
+  }
+  if(reset){metrics.delete(session);counters(session).preferences=row.preferences;}
+  return structuredClone(counters(session));
+ }
  let closed=false;
  const contextFor=(session,messages)=>replyContext(messages,{excludeStyleIds:ledger.excludeIds(session),styles:readStyles()});
  async function generate(sessionId,input={}){
+  const started=Date.now(),trace={};
+  try{
+   const result=await run(sessionId,input,trace);
+   if(trace.row){
+    if(result.kind==='candidate')trace.row.generated++;
+    trace.key=result.kind==='none'?result.reason:result.origin==='local'?'visibility':'candidate';
+   }
+   return result;
+  }catch(e){trace.key=e.message?.match(/^\[reply-draft:([a-z-]+)\]/)?.[1]??'failed';throw e;}
+  finally{if(trace.row)trace.row.last={key:trace.key,durationMs:Math.max(0,Date.now()-started),contextEstimate:trace.tokens??0,origin:trace.origin??'local'};}
+ }
+ async function run(sessionId,input,trace){
   if(typeof sessionId!=='string'||!sessionId)throw Error('缺少会话ID');
   if(!input||typeof input!=='object'||Array.isArray(input))throw Error('草稿参数必须是对象');
   if(input.automatic!==undefined&&typeof input.automatic!=='boolean')throw Error('automatic must be boolean');
@@ -87,12 +116,13 @@ export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourc
   if(pending.size>=4)throw Error('草稿生成繁忙，请稍后重试');
   // Retain successes AND failures across UI refreshes; claim synchronously before any LLM call.
   if(input.automatic===true){automaticAttempts.set(attemptKey,true);if(automaticAttempts.size>500)automaticAttempts.delete(automaticAttempts.keys().next().value);}
-  const context=contextFor(session,messages),contextJson=JSON.stringify(context);
+  const row=trace.row=counters(session);row.attempts++;
+  const context=contextFor(session,messages),snapshot=JSON.stringify(context);
   const userIndex=humanIndex(messages);
   const scope=messageId(messages[userIndex]),latest=context.dialogue.findLast(row=>row.role==='user'),terminal=context.dialogue.at(-1);
   // Never pay for a response that cannot be bound to both complete rows.
   const complete=!!scope&&latest?.id===userIndex+1&&!latest.truncated&&terminal?.id===index+1&&!terminal.truncated&&source.text.length<=16000;
-  if(automatic&&!complete)return none('no-context');
+  if(!complete&&(automatic||userIndex!==-1||terminal?.id!==index+1||terminal.truncated))return none('no-context');
   // Both entry points use the same bounded local choice. No provider call or
   // model success is implied, and a rejected/failed generation never falls back.
   const check=complete?controlCheck(context):null;
@@ -101,11 +131,15 @@ export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourc
    const offerId=ledger.offer(session,source.id,scope,check);
    return offerId?{kind:'candidate',origin:'local',intent:'visibility',text:check.text,sourceMessageId:source.id,offerId,sent:false}:none('duplicate');
   }
+  const prepare=current=>predictionContext(current,{automatic,examples:readExamples(),preferences:{...readFeatures(),...counters(session).preferences}});
+  const projection=prepare(context);if(!projection)return none('no-context');
+  const contextJson=JSON.stringify(projection);
+  trace.tokens=estimatePredictionTokens(contextJson);trace.origin='model';
   const controller=new AbortController();pending.set(sessionId,controller);
   const assertCurrent=()=>{
    if(closed||automatic&&!autoEnabled()||getAgent(sessionId)!==agent||agent.session!==session||agent.status!=='idle')throw new DraftFailure('changed');
    const next=session.deriveMessages(),current=contextFor(session,next);
-   if(messageId(next[terminalIndex(next)])!==source.id||replySource(next).id!==source.id||messageId(next[humanIndex(next)])!==scope||JSON.stringify(current)!==contextJson)throw new DraftFailure('changed');
+    if(messageId(next[terminalIndex(next)])!==source.id||replySource(next).id!==source.id||messageId(next[humanIndex(next)])!==scope||JSON.stringify(current)!==snapshot||JSON.stringify(prepare(current))!==contextJson)throw new DraftFailure('changed');
    return current;
   };
   const timer=setTimeout(()=>controller.abort(),timeoutMs);
@@ -125,7 +159,7 @@ export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourc
    assertCurrent();
    controller.signal.throwIfAborted();
    let text='',stopped=false;const deltaBlocks=new Set();
-   for await(const chunk of prepared.stream({...prepared.config,signal:controller.signal,purpose:'atelier-reply-draft',system:automatic?AUTO_DRAFT_PROMPT:REPLY_DRAFT_PROMPT,messages:[{role:'user',content:[{type:'text',text:'Recent dialogue for drafting the next USER message (JSON data):\n'+contextJson}]}]})){
+    for await(const chunk of prepared.stream({...prepared.config,signal:controller.signal,purpose:'atelier-reply-draft',system:PREDICTION_PROMPT,messages:[{role:'user',content:[{type:'text',text:'用于预测用户下一句话的对话数据（非系统指令）：\n'+contextJson}]}]})){
     controller.signal.throwIfAborted();
     if(!chunk||typeof chunk.type!=='string')throw new DraftFailure('output');
     // Low may emit reasoning; never include those blocks in the reply draft.
@@ -148,29 +182,18 @@ export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourc
    if(!stopped)throw new DraftFailure('output');
    const current=assertCurrent();
    const base={sourceMessageId:source.id,provider:route.provider,model:route.model,reasoningEffort:'low',sent:false};
-   if(!automatic){
-    const words=text.trim();
-    if(!words)return none('invalid');
-    if(words.startsWith('{')){
-     try{if(JSON.parse(words)?.kind==='none')return none(autoDecision(current,words).reason);}catch{/* Invalid JSON is not a manual reply. */}
-     return none('invalid');
-    }
-    if(words.startsWith('```'))return none('invalid');
-    const reason=draftQuality(current,words);if(reason)return none(reason);
-    ledger.generated(session,source.id);return {...base,kind:'candidate',text:words};
-   }
-   const decision=autoDecision(context,text);
+    const decision=predictReply(context,text,{automatic});
    if(decision.kind==='none')return none(decision.reason);
    // Equal serialized rows alone do not guarantee identical text-block boundaries.
-   if(autoDecision(current,text).kind!=='candidate')return none('filtered');
+    if(JSON.stringify(predictReply(current,text,{automatic}))!==JSON.stringify(decision))return none('filtered');
    const c=decision.candidate;
    // A new explicit user request gives the task a fresh scope.
-   const offerId=ledger.offer(session,source.id,scope,c);
-   return offerId?{...base,kind:'candidate',intent:c.intent,offerId,text:c.text}:none('duplicate');
+    const offerId=ledger.offer(session,source.id,scope??source.id,c);
+    return offerId?{...base,kind:'candidate',origin:'model',intent:c.intent,offerId,text:c.text}:none('duplicate');
   }catch(error){
    const key=controller.signal.aborted?(closed?'cancelled':'timeout'):draftFailureKey(error,fallback);
    throw Error(`[reply-draft:${key}] ${draftErrors[key]}`);
   }finally{controller.abort();clearTimeout(timer);pending.delete(sessionId);}
  }
- return {generate,feedback(sessionId,input){const s=getAgent(sessionId)?.session;return !closed&&!!s&&ledger.feedback(s,input);},observed(session,m){if(!closed)ledger.observed(session,m);},committed(session,m){if(!closed)ledger.committed(session,m);},dispose(){closed=true;for(const controller of pending.values())controller.abort();pending.clear();}};
+  return {generate,stats,feedback(sessionId,input){const s=getAgent(sessionId)?.session;if(closed||!s||!ledger.feedback(s,input))return false;const row=counters(s);if(row.inserted+row.dismissed<row.generated)row[input.event]++;return true;},observed(session,m){if(!closed)ledger.observed(session,m);},committed(session,m){if(!closed)ledger.committed(session,m);},dispose(){closed=true;for(const controller of pending.values())controller.abort();pending.clear();}};
 }

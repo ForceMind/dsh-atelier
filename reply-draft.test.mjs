@@ -112,6 +112,37 @@ const automatic={automatic:true,sourceMessageId:delivery.id};
 const streamText=text=>[{type:'text-delta',index:0,text},{type:'block-end',index:0,block:{type:'text',text}},{type:'finish',reason:{kind:'stop'}}];
 const noOffer=reason=>({kind:'none',reason,sourceMessageId:delivery.id,reasoningEffort:'low',sent:false});
 
+test('v8 uses one prediction contract, a real model offer, and session-only counters',async()=>{
+ const prompts=[];
+ for(const auto of [true,false]){
+  const text='怎么区分这两种情况？';
+  const f=fixture({chunks:streamText(JSON.stringify({text}))});
+  const {session}=f.agent,rows=[user,message];session.deriveMessages=()=>rows;
+  const prefs={tone:'direct',length:'short'};f.service.stats('s',{preferences:prefs});
+  const result=await f.service.generate('s',{automatic:auto});
+  assert.equal(result.origin,'model');assert.equal(result.text,text);assert.ok(result.offerId);
+  prompts.push(f.options().system);
+  const data=JSON.parse(f.options().messages[0].content[0].text.split('\n').slice(1).join('\n'));
+  assert.equal(data.interaction.trigger,auto?'automatic':'manual');assert.equal(data.interaction.autoSend,false);
+  assert.deepEqual(data.style.preferences,prefs);
+  const feedback={sourceMessageId:message.id,offerId:result.offerId,event:'inserted'};
+  assert.ok(f.service.feedback('s',feedback));assert.equal(f.service.feedback('s',feedback),false);
+  const sent={...user,id:'next',content:[{type:'text',text}]};rows.push(sent);f.service.committed(session,sent);
+  const stats=f.service.stats('s');assert.equal(stats.attempts,1);assert.equal(stats.generated,1);assert.equal(stats.inserted,1);assert.equal(stats.sent,1);
+  assert.ok(stats.last.contextEstimate>0&&stats.last.contextEstimate<=8000);assert.equal(stats.last.origin,'model');
+  assert.ok(!JSON.stringify(stats).includes(text));assert.equal(f.calls(),1);
+  const cleared=f.service.stats('s',{reset:true});assert.equal(cleared.last,null);assert.equal(cleared.sent,0);assert.deepEqual(cleared.preferences,prefs);
+ }
+ assert.equal(prompts[0],prompts[1]);assert.match(prompts[0],/预测/);
+});
+test('screenshot role reversal cannot pass either entry point, including plain output',async()=>{
+ for(const automatic of [true,false]){
+  const f=fixture({chunks:streamText('用这条回复实际生成一次；如果仍然失败，把提示和错误详情发我。')});
+  f.agent.session.deriveMessages=()=>[{...user,content:[{type:'text',text:'回复建议还是不能用'}]},{...message,content:[{type:'text',text:'已切换回复建议渠道。如果这条回复结束后仍然失败，下一步检查请求阶段。'}]}];
+  assert.equal((await f.service.generate('s',{automatic})).kind,'none');assert.equal(f.calls(),1);assert.equal(f.service.stats('s').generated,0);
+ }
+});
+
 test('missing control followed by a repair and a visual check offers local feedback without a model',async()=>{
  const question='好像更新了一下 DSH 我们的思考强度滑块又没了';
  const report='已经修复，**工作台已在本机重新加载并生效。**\n| 飞船思考滑块 | 消失 | ✅ 已重新注册 |\n**现在重新打开右下角模型菜单，飞船滑块应该已经回来了。** 我还没有直接验证屏幕上的视觉效果。';

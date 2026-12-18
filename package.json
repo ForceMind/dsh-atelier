@@ -1,6 +1,6 @@
 {
   "name": "dsh-atelier-plugin",
-  "version": "1.8.0-dev.10",
+  "version": "1.8.0-dev.11",
   "description": "DeepSeek Harness workbench with model metrics, API cost estimates, context-aware reply suggestions, prompt presets and opt-in request auditing.",
   "type": "module",
   "license": "MIT",
@@ -52,6 +52,7 @@
     "reasoning-appearance.mjs",
     "integration-hub.mjs",
     "reply-draft.mjs",
+    "reply-prediction.mjs",
     "reply-draft-context.mjs",
     "reply-style.mjs",
     "reply-feedback.mjs",
@@ -72,8 +73,8 @@
   ],
   "scripts": {
     "build": "node build-client.mjs",
-    "check": "node --check host.js && node --check client.js && node --test core.test.mjs host.test.mjs activity.test.mjs ui-format.test.mjs metric-details.test.mjs cache-diagnostics.test.mjs session-recency.test.mjs model-manager.test.mjs model-settings-ui.test.mjs price-editor.test.mjs price-book.test.mjs reasoning-appearance.test.mjs native-effort.test.mjs integration-hub.test.mjs reply-draft.test.mjs reply-draft-context.test.mjs reply-policy-behavior.test.mjs reply-style.test.mjs reply-feedback.test.mjs reply-draft-ui.test.mjs release.test.mjs",
-    "test": "node --test core.test.mjs host.test.mjs activity.test.mjs ui-format.test.mjs metric-details.test.mjs cache-diagnostics.test.mjs session-recency.test.mjs model-manager.test.mjs model-settings-ui.test.mjs price-editor.test.mjs price-book.test.mjs reasoning-appearance.test.mjs native-effort.test.mjs integration-hub.test.mjs reply-draft.test.mjs reply-draft-context.test.mjs reply-policy-behavior.test.mjs reply-style.test.mjs reply-feedback.test.mjs reply-draft-ui.test.mjs release.test.mjs",
+    "check": "node --check host.js && node --check client.js && node --test core.test.mjs host.test.mjs activity.test.mjs ui-format.test.mjs metric-details.test.mjs cache-diagnostics.test.mjs session-recency.test.mjs model-manager.test.mjs model-settings-ui.test.mjs price-editor.test.mjs price-book.test.mjs reasoning-appearance.test.mjs native-effort.test.mjs integration-hub.test.mjs reply-draft.test.mjs reply-draft-context.test.mjs reply-prediction.test.mjs reply-evaluation.test.mjs reply-policy-behavior.test.mjs reply-style.test.mjs reply-feedback.test.mjs reply-draft-ui.test.mjs release.test.mjs",
+    "test": "node --test core.test.mjs host.test.mjs activity.test.mjs ui-format.test.mjs metric-details.test.mjs cache-diagnostics.test.mjs session-recency.test.mjs model-manager.test.mjs model-settings-ui.test.mjs price-editor.test.mjs price-book.test.mjs reasoning-appearance.test.mjs native-effort.test.mjs integration-hub.test.mjs reply-draft.test.mjs reply-draft-context.test.mjs reply-prediction.test.mjs reply-evaluation.test.mjs reply-policy-behavior.test.mjs reply-style.test.mjs reply-feedback.test.mjs reply-draft-ui.test.mjs release.test.mjs",
     "prepack": "node build-client.mjs"
   },
   "dependencies": {

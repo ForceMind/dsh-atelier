@@ -933,7 +933,7 @@ window.__ModuleLoader__.load({
      if(!replyDraftCanApply(before,read()))return null;
      if(!result||result.sourceMessageId!==before.sourceMessageId||result.sent===true)throw Error('Invalid reply draft response');
      if(result.origin==='local'||result.intent==='visibility'){
-      if(result.origin!=='local'||result.intent!=='visibility'||result.kind!=='candidate'||result.sent!==false||typeof result.offerId!=='string'||!result.offerId.trim()||typeof result.text!=='string'||! /^(?:(?:滑块|滑杆|按钮|图标|工具栏|侧边栏|菜单|输入框|开关)回来了。|The (?:slider|button|icon|toolbar|sidebar) is back\.)$/u.test(result.text))return {kind:'none',reason:'invalid'};
+      if(result.origin!=='local'||result.intent!=='visibility'||result.kind!=='candidate'||result.sent!==false||!replyIdentifier(result.offerId)||typeof result.text!=='string'||! /^(?:(?:滑块|滑杆|按钮|图标|工具栏|侧边栏|菜单|输入框|开关)回来了。|The (?:slider|button|icon|toolbar|sidebar) is back\.)$/u.test(result.text))return {kind:'none',reason:'invalid'};
       return {before,span,result};
      }
      if(result.reasoningEffort!=='low')throw Error('Invalid reply draft response');
@@ -941,8 +941,11 @@ window.__ModuleLoader__.load({
       if(result.sent!==false||result.text!=null)throw Error('Invalid abstention response');
       return {kind:'none',reason:typeof result.reason==='string'&&Object.hasOwn(replyNoneReasons,result.reason)?result.reason:'none'};
      }
-     // A manual or legacy text-only result is not an automatic, evidence-checked offer.
-     if(automatic&&(result.kind!=='candidate'||result.sent!==false||typeof result.offerId!=='string'||!result.offerId.trim()||!['plan','accept','advance','remind','answer'].includes(result.intent)))return {kind:'none',reason:'invalid'};
+     // v8 manual and automatic suggestions both carry an attributable offer. The
+     // older manual wire format had neither an origin nor an offer id.
+     const legacy=!automatic&&result.origin===undefined&&result.offerId===undefined&&
+      (result.kind===undefined&&result.intent===undefined||result.kind==='candidate'&&result.sent===false&&['plan','accept','advance','remind','answer'].includes(result.intent));
+     if(!legacy&&(result.kind!=='candidate'||result.sent!==false||result.origin!==undefined&&result.origin!=='model'||!replyIdentifier(result.offerId)||!['plan','accept','advance','remind','answer','free'].includes(result.intent)))return {kind:'none',reason:'invalid'};
      if(typeof result.text!=='string'||!result.text.trim())throw Error('Invalid reply draft response');
      return {before,span,result};
     }
@@ -1039,22 +1042,83 @@ window.__ModuleLoader__.load({
      run();return()=>{active=false;clear(timer);};
     }
     function replySuggestionStyles(){return `.atelier-reply-settings{max-height:min(75vh,34rem);overflow-y:auto}.atelier-reply-style{min-width:0;margin:0;padding:6px;border:1px solid var(--dsw-alias-border-l2)}.atelier-reply-style ul{margin:4px 0;padding-inline-start:1.2em;overflow-wrap:anywhere}.atelier-reply-draft{position:relative;display:inline-flex;align-items:center;gap:4px;font:inherit;color:var(--dsw-alias-label-secondary)}.atelier-reply-draft button{font:inherit;color:inherit;background:transparent;border:0;border-radius:8px;padding:5px 8px;cursor:pointer;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}.atelier-reply-draft button:hover{background:var(--dsw-alias-interactive-bg-hover)}.atelier-reply-draft button:disabled{opacity:.45;cursor:default}.atelier-reply-settings{position:absolute;bottom:calc(100% + 10px);left:0;width:min(310px,75vw);box-sizing:border-box;padding:14px;z-index:25;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-specific-input-major);box-shadow:var(--dsw-elevation-soft);display:grid;gap:14px;font-size:13px}.atelier-reply-settings header,.atelier-reply-settings footer{display:flex;justify-content:space-between;align-items:center}.atelier-reply-settings label{display:flex;align-items:center;gap:8px}.atelier-reply-settings .atelier-reply-model-label{display:grid;gap:6px}.atelier-reply-settings input[type=number]{width:64px}.atelier-reply-settings select{width:100%;min-width:0;padding:7px;border-radius:6px;font:inherit;color:inherit;background:var(--dsw-specific-input-major);border:1px solid var(--dsw-alias-border-l2)}.atelier-reply-settings small{line-height:1.5;color:var(--dsw-alias-label-tertiary)}[data-composer-card]:has([data-atelier-reply-candidate]) [data-composer-placeholder]{visibility:hidden}.atelier-reply-candidate{position:absolute;top:12px;left:14px;right:8px;box-sizing:border-box;pointer-events:none;color:var(--dsw-alias-label-secondary);font:inherit;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;max-height:var(--dsh-composer-text-max-height,260px);overflow:auto;z-index:2}.atelier-reply-candidate-text{min-width:0;white-space:pre-wrap}.atelier-candidate-tab-space{display:inline-block;width:50px;height:1px}.atelier-reply-candidate>.atelier-accept-suggestion{position:absolute;right:8px;bottom:0}.atelier-accept-suggestion{pointer-events:auto;cursor:pointer;border:1px solid var(--dsw-alias-border-l2);border-radius:5px;background:var(--dsw-specific-input-major);color:var(--dsw-alias-label-secondary);padding:0 5px;font:inherit;font-size:11px;line-height:22px}.atelier-accept-suggestion:hover{background:var(--dsw-alias-interactive-bg-hover)}.atelier-accept-suggestion:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}.atelier-reply-error{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}`;}
-    const styleIntentNames=Object.freeze({plan:['方案确认','Plan confirmation'],accept:['验收通过','Acceptance'],advance:['推进下一步','Next step'],remind:['补交遗漏','Missing deliverable'],answer:['已有决定','Prior decision']});
-    async function requestReplyStyle(call,op){
-     if(!['read','enable','disable','clear'].includes(op))throw Error('Invalid reply style action');
-     const value=await call('reply-style',{op});
-     if(typeof value?.enabled!=='boolean'||!Array.isArray(value.styles)||value.styles.length>5||value.styles.some(s=>!s||!Object.hasOwn(styleIntentNames,s.intent)||!['short','medium'].includes(s.brevity)||(s.opener!=null&&(typeof s.opener!=='string'||s.opener.length>64))))throw Error('Invalid reply style response');
-     return {enabled:value.enabled,styles:value.enabled?value.styles.map(({intent,brevity,opener})=>({intent,brevity,...(opener?{opener}:{})})):[]};
+    const styleIntentNames=Object.freeze({plan:['方案确认','Plan confirmation'],accept:['验收通过','Acceptance'],advance:['推进下一步','Next step'],remind:['补交遗漏','Missing deliverable'],answer:['已有决定','Prior decision'],free:['自然回复','Natural reply']});
+    const replyIdentifier=id=>typeof id==='string'&&id.length<=256&&id.trim()===id&&id.length>0&&!/[\u0000-\u001f]/u.test(id);
+    async function requestReplyStyle(call,op,id){
+     if(!['read','enable','disable','clear','examples-on','examples-off','remove-example'].includes(op)||(op==='remove-example'?!replyIdentifier(id):id!==undefined))throw Error('Invalid reply style action');
+     const value=await call('reply-style',id===undefined?{op}:{op,id});
+     if(typeof value?.enabled!=='boolean'||!Array.isArray(value.styles)||value.styles.length>6||value.styles.some(s=>!s||!Object.hasOwn(styleIntentNames,s.intent)||!['short','medium'].includes(s.brevity)||(s.opener!=null&&(typeof s.opener!=='string'||s.opener.length>64))))throw Error('Invalid reply style response');
+     const result={enabled:value.enabled,styles:value.enabled?value.styles.map(({intent,brevity,opener})=>({intent,brevity,...(opener?{opener}:{})})):[]};
+     const examples=value.examples;
+     if(examples!==undefined){
+      if(typeof examples?.enabled!=='boolean'||examples.enabled&&!value.enabled||!Array.isArray(examples.items)||examples.items.length>12)throw Error('Invalid example response');
+      const ids=new Set();
+      result.examples={enabled:examples.enabled,items:examples.enabled?examples.items.map(item=>{
+       if(!replyIdentifier(item?.id)||ids.has(item.id)||typeof item.text!=='string'||!item.text.trim()||item.text.length>240||!Object.hasOwn(styleIntentNames,item.intent))throw Error('Invalid example');
+       ids.add(item.id);return {id:item.id,text:item.text,intent:item.intent};
+      }):[]};
+     }
+     return result;
+    }
+    function replyPrefs(value){
+     if(!['auto','short','normal'].includes(value?.length)||!['adaptive','direct'].includes(value.tone))throw Error('Invalid reply preferences');
+     return {length:value.length,tone:value.tone};
+    }
+    async function requestReplyStats(call,sessionId,patch={}){
+     if(!replyIdentifier(sessionId)||!patch||typeof patch!=='object'||Array.isArray(patch)||Object.keys(patch).some(k=>!['reset','preferences'].includes(k))||('reset' in patch&&(patch.reset!==true||'preferences' in patch)))throw Error('Invalid stats request');
+     const value=await call('reply-stats',{sessionId,...(patch.reset?{reset:true}:'preferences' in patch?{preferences:replyPrefs(patch.preferences)}:{})});
+     const stats={preferences:replyPrefs(value?.preferences),last:null};
+     for(const key of ['attempts','generated','inserted','dismissed','sent','edited']){
+      if(!Number.isSafeInteger(value[key])||value[key]<0)throw Error('Invalid stats response');
+      stats[key]=value[key];
+     }
+     if(value.last){
+      const {durationMs,contextEstimate,origin,key}=value.last;
+      const positive=x=>Number.isFinite(x)&&x>=0?Math.round(x):null;
+      const safeKey=typeof key==='string'&&(Object.hasOwn(replyNoneReasons,key)||Object.hasOwn(replyFailureMessages,key)||['candidate','visibility','none','already-attempted'].includes(key));
+      stats.last={durationMs:positive(durationMs),contextEstimate:positive(contextEstimate),origin:['local','model'].includes(origin)?origin:null,key:safeKey?key:'none'};
+     }
+     return stats;
     }
     function installReplyDraft(ctx,React,call){
      const h=React.createElement,views=new Map();
+     function SessionSuggestions({sessionId,t,onChanged}){
+      const [stats,setStats]=React.useState(null),[pending,setPending]=React.useState(false),[failed,setFailed]=React.useState(false),[reset,confirmReset]=React.useState(false);
+      const ticket=React.useRef(null);
+      async function perform(patch={}){
+       if(ticket.current)return;
+       const token={};ticket.current=token;setPending(true);setFailed(false);confirmReset(false);
+       if(patch.preferences)onChanged();
+       try{const next=await requestReplyStats(call,sessionId,patch);if(ticket.current===token)setStats(next);}
+       catch{if(ticket.current===token)setFailed(true);}
+       finally{if(ticket.current===token){ticket.current=null;setPending(false);}}
+      }
+      React.useEffect(()=>{void perform();return()=>{ticket.current=null;};},[sessionId]);
+      const prefs=stats?.preferences,last=stats?.last;
+      const select=(key,title,choices)=>h('label',{className:'atelier-reply-model-label'},title,h('select',{disabled:pending,value:prefs[key],onChange:e=>void perform({preferences:{...prefs,[key]:e.target.value}})},choices.map(([id,caption])=>h('option',{key:id,value:id},caption))));
+      const outcome=last&&(Object.hasOwn(replyFailureMessages,last.key)?t(...replyFailureMessages[last.key]):Object.hasOwn(replyNoneReasons,last.key)?t(...replyNoneReasons[last.key]):['candidate','visibility'].includes(last.key)?t('已生成','Generated'):t('未提供候选','No suggestion'));
+      const origin=last?.origin==='local'?t('本地','Local'):last?.origin==='model'?t('模型','Model'):'—';
+      return h('fieldset',{className:'atelier-reply-style'},h('legend',null,t('本会话 · 即时生效','This session · applies immediately')),
+       prefs&&select('length',t('建议长度','Length'),[['auto',t('自动','Auto')],['short',t('简短','Short')],['normal',t('标准','Normal')]]),
+       prefs&&select('tone',t('表达方式','Tone'),[['adaptive',t('跟随我的习惯','Adaptive')],['direct',t('直接','Direct')]]),
+        stats&&h('details',null,h('summary',null,t('生成统计','Suggestion statistics')),
+         h('small',null,t('仅本会话内存统计，重载可能重置。','Session memory only. Reloading may reset these counts.')),
+        h('p',null,last?[origin,outcome,last.durationMs===null?'—':last.durationMs+' ms',last.contextEstimate===null?'—':'≈ '+last.contextEstimate+' tokens'].join(' · '):t('暂无记录','No attempts yet')),
+         h('div',null,[[t('尝试','Attempts'),'attempts'],[t('生成','Generated'),'generated'],[t('填入','Inserted'),'inserted'],[t('忽略','Dismissed'),'dismissed'],[t('原样发送','Sent unchanged'),'sent'],[t('修改后发送','Sent edited'),'edited']].map(([caption,k])=>`${caption} ${stats[k]}`).join(' · ')),
+        h('button',{type:'button',disabled:pending,onClick:()=>void perform()},t('刷新','Refresh')),
+        h('button',{type:'button',disabled:pending,onClick:()=>reset?void perform({reset:true}):confirmReset(true)},reset?t('确认清零','Confirm reset'):t('清零统计','Reset counts')),
+        reset&&h('button',{type:'button',onClick:()=>confirmReset(false)},t('取消','Cancel'))),
+       failed?h('small',{role:'alert'},t('偏好或统计操作失败。','Session operation failed.'),h('button',{type:'button',disabled:pending,onClick:()=>void perform()},t('重新读取','Reload'))):pending&&h('small',{role:'status'},t('正在同步…','Syncing…')));
+     }
      function ReplyStylePreferences({t,onChanged}){
       const [value,show]=React.useState(null),[busy,setBusy]=React.useState(false),[failed,setFailed]=React.useState(false);
       const request=React.useRef(null),alive=React.useRef(false);
-      async function perform(op){
+      const [confirm,setConfirm]=React.useState(false);
+      async function perform(op,id){
        if(!alive.current||request.current)return;
        const token={};request.current=token;setBusy(true);setFailed(false);
-       try{const next=await requestReplyStyle(call,op);if(alive.current&&request.current===token){show(next);if(op!=='read')onChanged();}}
+       setConfirm(false);if(op!=='read')onChanged();
+       try{const next=await requestReplyStyle(call,op,id);if(alive.current&&request.current===token)show(next);}
        catch{if(alive.current&&request.current===token){show(null);setFailed(true);}}
        finally{if(alive.current&&request.current===token){request.current=null;setBusy(false);}}
       }
@@ -1064,7 +1128,14 @@ window.__ModuleLoader__.load({
         h('label',null,h('input',{type:'checkbox',checked:value.enabled,disabled:busy,onChange:e=>void perform(e.target.checked?'enable':'disable')}),t('学习简短表达偏好','Learn compact writing preferences')),
         h('small',null,t('独立保存并立即生效；关闭会停止学习并清除已存偏好。','Changes apply immediately. Turning this off stops learning and clears saved preferences.')),
         value.enabled&&(value.styles.length?h('ul',null,value.styles.map(({intent,brevity,opener})=>h('li',{key:intent},t(...styleIntentNames[intent]),' · ',brevity==='short'?t('简短','Short'):t('适中','Medium'),opener?' · '+t('起句：','Opener: ')+opener:''))):h('small',null,t('暂无已学习偏好。','No learned preferences yet.'))),
-        value.enabled&&h('button',{type:'button',disabled:busy,onClick:()=>void perform('clear')},t('清空已学偏好（保持开启）','Clear learned preferences (keep enabled)'))),
+         value.enabled&&value.examples&&h('div',null,
+          h('label',null,h('input',{type:'checkbox',checked:value.examples.enabled,disabled:busy||confirm,onChange:e=>e.target.checked?setConfirm(true):void perform('examples-off')}),t('个性化短句示例','Personal examples')),
+          confirm&&h('div',{role:'group'},h('p',null,t('开启后，筛选过的固定短句会保存在本地（最多 12 条、30 天），并可能跨会话发送给草稿模型。是否同意？','Selected fixed phrases will be saved locally (up to 12 for 30 days) and may be sent across sessions to the suggestion model. Allow this?')),
+           h('button',{type:'button',disabled:busy,onClick:()=>setConfirm(false)},t('取消','Cancel')),h('button',{type:'button',disabled:busy,onClick:()=>void perform('examples-on')},t('同意并开启','Allow and enable'))),
+          value.examples.enabled&&h('details',null,h('summary',null,t('查看示例','View examples')+' · '+value.examples.items.length),
+           h('small',null,t('关闭示例会清除短句，保留基础统计。','Turning off examples clears phrases, not style counts.')),
+           h('ul',null,value.examples.items.map(({id,text,intent},i)=>h('li',{key:id},t(...styleIntentNames[intent]),' · ',text,h('button',{type:'button','aria-label':t('删除示例 ','Delete example ')+(i+1),disabled:busy,onClick:()=>void perform('remove-example',id)},t('删除','Delete'))))))),
+         value.enabled&&h('button',{type:'button',disabled:busy,onClick:()=>void perform('clear')},t('清除偏好和示例（保留开关）','Clear learning data (keep switches)'))),
        failed&&h('button',{type:'button',disabled:busy,onClick:()=>void perform('read')},t('重新读取','Retry')));
      }
      function channel(id){if(!views.has(id))views.set(id,{text:'',accept:null,listeners:new Set()});return views.get(id);}
@@ -1112,7 +1183,7 @@ window.__ModuleLoader__.load({
        const visibility=()=>{rerender(n=>n+1);};document.addEventListener('visibilitychange',visibility);rerender(n=>n+1);
        return()=>{mounted.current=false;epoch.current++;drop();watch.current?.dispose();watch.current=null;document.removeEventListener('visibilitychange',visibility);};
       },[props.sessionId,props.inputActions]);
-      React.useLayoutEffect(()=>{attempted.current=new Set();setLast(null);setOptions(null);setForm(null);},[props.sessionId]);
+      React.useLayoutEffect(()=>{attempted.current=new Set();setLast(null);setOptions(null);setForm(null);setSettingsOpen(false);setSaving(false);setModels([]);setRecommended(null);},[props.sessionId]);
       React.useLayoutEffect(()=>{setMessage('');},[sourceMessageId]);
       React.useEffect(()=>loadReplyOptions({call,success:value=>{setOptions(value);setForm({auto:value.auto,delaySeconds:value.delaySeconds,provider:value.provider??'',model:value.model??''});setOptionsError('');},failure:()=>setOptionsError(t('无法读取草稿设置。','Draft settings unavailable.'))}),[props.sessionId,settingsOpen]);
       React.useEffect(()=>{if(!settingsOpen)return;let active=true;call('reply-models',{}).then(value=>{if(active){setModels(value.items);setRecommended(value.recommended);}}).catch(()=>active&&setMessage(t('无法读取草稿模型列表。','Draft model list unavailable.')));return()=>{active=false;};},[settingsOpen]);
@@ -1161,6 +1232,7 @@ window.__ModuleLoader__.load({
       }
          const help=t('独立low请求，默认推荐Luna，可能收费；Tab采纳，输入时隐藏，删空恢复，不自动发送。','Separate low request, preferring Luna; may incur charges. Tab accepts; typing hides; clearing restores; never sends.');
        const choice=form?JSON.stringify([form.provider,form.model]):'[]';
+       const routeChanged=!!form&&(form.provider!==(options?.provider??'')||form.model!==(options?.model??''));
        const status=replyDraftStatus(last,state,t)||(!busy&&options?.auto&&ready?t(`关闭面板后空闲 ${options.delaySeconds} 秒尝试生成。`,`Close this panel and wait ${options.delaySeconds}s while idle.`):'');
        const blocked=sourceMessageId&&!ready?(!replyDraftSessionReady(session)?t('等待会话空闲。','Waiting for the session to become idle.'):!state.editable?t('等待输入框可编辑。','Waiting for an editable composer.'):t('请清空输入、附件和队列，并结束输入法组合。','Clear the draft, attachments and queue and finish composing.')):'';
        return h('span',{ref:anchor,className:'atelier-reply-draft'},
@@ -1171,8 +1243,11 @@ window.__ModuleLoader__.load({
          form?h(React.Fragment,null,h('label',null,h('input',{type:'checkbox',checked:form.auto,disabled:saving,onChange:event=>setForm({...form,auto:event.target.checked})}),t('空闲时自动生成','Generate automatically when idle')),
          h('label',null,t('等待时间','Idle delay'),h('input',{type:'number',min:0,max:60,step:1,value:form.delaySeconds,disabled:saving,onChange:event=>setForm({...form,delaySeconds:event.target.value===''?'':Number(event.target.value)})}),t('秒','seconds')),
          h('label',{className:'atelier-reply-model-label'},t('建议专用模型','Suggestion model'),h('select',{value:choice,disabled:saving,onChange:event=>{const[provider,model]=JSON.parse(event.target.value);setForm({...form,provider,model});}},h('option',{value:JSON.stringify(['',''])},recommended?t('默认推荐：','Recommended: ')+recommended.model:t('默认推荐Luna（未配置）','Luna recommended (not configured)')),form.model&&!models.some(item=>item.provider===form.provider&&item.model===form.model)&&h('option',{value:choice},form.provider+' / '+form.model+' '+t('（当前不可用）','(unavailable)')),models.map(item=>h('option',{key:JSON.stringify([item.provider,item.model]),value:JSON.stringify([item.provider,item.model])},item.provider+' / '+item.name)))),
-         h('small',null,t('设置打开时暂停自动计时。同一回复自动尝试一次；独立 low 请求即使没有建议也可能收费。Tab 只填入，不发送。','Automatic timing pauses while settings are open. One automatic attempt per reply. A separate low-effort call may incur charges even without a suggestion. Tab inserts only.')),
-         h('footer',null,h('button',{type:'button',disabled:busy||saving||!replyDraftReady(state),onClick:()=>{setSettingsOpen(false);generate(false);},'data-atelier-reply-draft-button':''},t('立即生成','Generate now')),h('button',{type:'submit',disabled:saving||!Number.isInteger(form.delaySeconds)||form.delaySeconds<0||form.delaySeconds>60},saving?t('保存中…','Saving…'):t('保存','Save')))):h('small',null,optionsError||t('读取设置…','Loading settings…')),h(ReplyStylePreferences,{t,onChanged:()=>{epoch.current++;drop();}})),
+          h('small',{role:'status'},t('生效模型：','Active model: '),options?.resolved?options.resolved.provider+' / '+options.resolved.model:t('不可用','Unavailable'),routeChanged?t(' · 请先保存模型选择',' · Save selection first'):''),
+          h('small',null,t('最近对话和已启用的偏好会发给建议模型。打开面板暂停自动计时，每条回复自动尝试一次。独立 low 请求可能收费。Tab 只填入，不代你发送。','Recent dialogue and enabled preferences go to the suggestion model. Auto pauses here; one automatic attempt per reply. Low requests may incur charges. Tab inserts only.')),
+          h('footer',null,h('button',{type:'button',disabled:busy||saving||routeChanged||!replyDraftReady(state),onClick:()=>{if(routeChanged)return;setSettingsOpen(false);generate(false);},'data-atelier-reply-draft-button':''},t('立即生成','Generate now')),h('button',{type:'submit',disabled:saving||!Number.isInteger(form.delaySeconds)||form.delaySeconds<0||form.delaySeconds>60},saving?t('保存中…','Saving…'):t('保存','Save')))):h('small',null,optionsError||t('读取设置…','Loading settings…')),
+         h(SessionSuggestions,{key:'stats:'+props.sessionId,sessionId:props.sessionId,t,onChanged:()=>{epoch.current++;drop();}}),
+         h(ReplyStylePreferences,{key:'style:'+props.sessionId,t,onChanged:()=>{epoch.current++;drop();}})),
         h('span',{role:'status',className:'atelier-reply-error',title:optionsError||message},optionsError||message));
       }
       const cleanups=[ctx.slots.inject('conversation.input.left',()=>ctx.slots.register({name:'conversation.input.left',id:'atelier-reply-draft',order:40},ReplyDraft)),ctx.slots.inject('conversation.input.overlay',()=>ctx.slots.register({name:'conversation.input.overlay',id:'atelier-reply-candidate',order:40},Candidate))];return()=>{for(const dispose of cleanups)dispose();views.clear();};
@@ -1227,7 +1302,7 @@ window.__ModuleLoader__.load({
           let stopped=false;let pollTimer;let lastReport=0;
           activity=installChatActivity(ctx.locale,{onDiagnostic:value=>{
             if(stopped||Date.now()-lastReport<5000)return;lastReport=Date.now();
-            call('client-report',{runtime:{...value,build:'atelier-1.8.0-dev.10'}}).catch(error=>console.error('[atelier] client diagnostic:',error));
+            call('client-report',{runtime:{...value,build:'atelier-1.8.0-dev.11'}}).catch(error=>console.error('[atelier] client diagnostic:',error));
           }});
           async function refreshDisplay(){
             try{const display=await call('display');if(!stopped){activity.configure(display);updateSidebar(display);}}catch(error){console.error('[atelier] display settings:',error);}
@@ -1247,7 +1322,7 @@ window.__ModuleLoader__.load({
           const[stop,setStop]=React.useState(null);const hotRef=React.useRef(new Set());hotRef.current=new Set(options.snap?Object.values(summaries??{}).filter(row=>sessionRecency(row,now).hot).map(row=>row.id):[]);
           React.useEffect(()=>observeRecentStops(document,()=>hotRef.current,setStop),[]);
           const result=React.useMemo(()=>recentSessionStyles(Object.values(summaries??{}),now,options,stop),[summaries,now,options,stop]);
-          React.useEffect(()=>{call('client-report',{runtime:{build:'atelier-1.8.0-dev.10',sidebar:{recent:result.recent,hot:result.hot,marks:options.marks,snap:options.snap,mode:result.mode}}}).catch(error=>console.error('[atelier] sidebar diagnostic:',error));},[result.recent,result.hot,options]);
+          React.useEffect(()=>{call('client-report',{runtime:{build:'atelier-1.8.0-dev.11',sidebar:{recent:result.recent,hot:result.hot,marks:options.marks,snap:options.snap,mode:result.mode}}}).catch(error=>console.error('[atelier] sidebar diagnostic:',error));},[result.recent,result.hot,options]);
           return h('style',{'data-atelier-sidebar':'recent-v1'},result.css);
         }
         function ActivityMonitor(props){
@@ -1353,7 +1428,7 @@ window.__ModuleLoader__.load({
           React.useEffect(()=>{setOpened(null);},[props.sessionId]);
           const clickable=kind=>({onClick:openDetails(kind),expanded:opened?.kind===kind,controls:popoverId});
           React.useEffect(()=>{
-            call('client-report',{runtime:{build:'atelier-1.8.0-dev.10',footer:{mode:'metrics-only',iconCount:8,speed:speed?.label??'—',family:modelFamily(model),model,input:compactNumber(usage.inputTokens),output:compactNumber(usage.outputTokens),cache:compactNumber(usage.cacheReadTokens),elapsed:compactDuration(elapsed),cost:costs,animation:modelFamily(model)==='gpt'?'orbital':'model-icon',clickable:true,popoverKind:opened?.kind??'',popoverNative:typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype.showPopover==='function'}}}).catch(error=>console.error('[atelier] footer diagnostic:',error));
+            call('client-report',{runtime:{build:'atelier-1.8.0-dev.11',footer:{mode:'metrics-only',iconCount:8,speed:speed?.label??'—',family:modelFamily(model),model,input:compactNumber(usage.inputTokens),output:compactNumber(usage.outputTokens),cache:compactNumber(usage.cacheReadTokens),elapsed:compactDuration(elapsed),cost:costs,animation:modelFamily(model)==='gpt'?'orbital':'model-icon',clickable:true,popoverKind:opened?.kind??'',popoverNative:typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype.showPopover==='function'}}}).catch(error=>console.error('[atelier] footer diagnostic:',error));
           },[model,usage.inputTokens,usage.outputTokens,usage.cacheReadTokens,running,costs,speed?.label,opened?.kind]);
           return h('div',{className:'atelier atelier-dock','data-atelier-footer':'metrics-only','data-model-family':modelFamily(model)},
             h('button',{type:'button',className:'atelier-cell model','data-metric-tip':`${t('model')}: ${model}`,'aria-label':`${t('model')}: ${model}, ${provider}`,'aria-haspopup':'dialog','aria-expanded':opened?.kind==='model','aria-controls':opened?.kind==='model'?popoverId:undefined,onClick:openDetails('model')},h(ModelGlyph,{model,running}),h('span',{className:'atelier-value'},model),h('span',{className:'atelier-provider'},provider)),

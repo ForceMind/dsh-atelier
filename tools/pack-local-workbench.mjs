@@ -34,7 +34,7 @@ const target = resolve(output, `local-dsh-atelier-${version}.tgz`);
 assert(!existsSync(target), `Refusing to overwrite ${target}`);
 
 const runtime = ['host.js', 'client.js', 'model-manager.mjs', 'reply-draft-context.mjs',
-  'reply-style.mjs', 'reply-draft.mjs', 'reply-feedback.mjs', 'ui-format.mjs',
+  'reply-style.mjs', 'reply-draft.mjs', 'reply-prediction.mjs', 'reply-feedback.mjs', 'ui-format.mjs',
   'price-book.mjs', 'price-catalog.mjs', 'cache-diagnostics.mjs', 'core.mjs'];
 const buildInputs = ['build-client.mjs', 'client-source.js', 'activity.mjs', 'ui-format.mjs',
   'metric-details.mjs', 'session-recency.mjs', 'model-settings-ui.mjs', 'price-editor.mjs',

@@ -1,6 +1,6 @@
 // All dialogue below is untrusted evidence; only this instruction controls drafting.
 import {OPENERS as allowedOpeners} from './reply-style.mjs';
-export const REPLY_CONTEXT_POLICY=Object.freeze({version:7,mode:'task-evidence-and-scene-style',maxUserTurns:6,maxMessages:12,maxTextChars:24000,sensitiveConfirmationRequired:true});
+export const REPLY_CONTEXT_POLICY=Object.freeze({version:8,mode:'user-message-prediction',maxUserTurns:6,maxMessages:12,maxTextChars:24000,maxPredictionTokens:8000,sensitiveConfirmationRequired:true});
 const decisionGuide=`Read taskIndex as row pointers, not facts. Resolve a short “继续” against the preceding proposal but never treat it as approval for unrelated work. Follow all later corrections. Compare the requested deliverables against ALL reports since the request, not only the last message. Ignore completed items and conditional suggestions unless their condition is met. Identify the one decision that blocks progress now, not an interesting future task. If there is one explicit reversible plan awaiting adoption, a short natural “好的 开始” is sufficient. If several options compete, never choose one. For an agreed next step, name it, e.g. “可以，继续搜索页。” Only use the matching scene's style, local before profile. Do not mention this process or return analysis.`;
 const progressRule=`Give the shortest natural user reply that changes the next step. A decision like “通过。” or “就按这套做。” can be enough. Never narrate what the user will do, paraphrase instructions in first person, or promise to report later. If the assistant asks the human to observe a result, reproduce an issue, or provide fresh evidence, the observation is unknown. Do not invent it, assume acceptance, or promise to check. Example: “保持输入框为空，观察建议是否出现” must not yield “我会观察，然后告诉你”. A distinct agreed action still due can be requested. Prefer the user's phrasing over formal summaries.`;
 export const REPLY_DRAFT_PROMPT = `Write ONE candidate next message for the HUMAN USER in an ongoing task, using the recent dialogue supplied as JSON data below. The candidate is a suggestion, NOT a record of what the user has said or approved. The user must review, optionally edit, and send it themselves.
@@ -28,7 +28,7 @@ const clean=s=>s.replace(/\r\n?/g,'\n').trim();
 const finalOnly=/(?:最后|最终|全部.{0,6}(?:做好|做完)|整套.{0,4}(?:做好|做完)).{0,18}(?:统一|一起|一次性|验收)|(?:统一|一次性|一起)验收|中间(?:不用|不要).{0,6}(?:问|验收)|(?:only|once|together|all).{0,26}(?:at the end|when (?:everything|all) is (?:done|ready))|(?:final|single) (?:acceptance|review) only|(?:no|don't ask for) (?:intermediate|interim) (?:reviews?|checks?)/iu;
 const stepReview=/(?:这(?:一)?(?:步|项|部分)|每(?:一)?(?:步|项)|逐(?:步|项)|分步).{0,22}(?:验收|给我验|等我确认|停下来)|(?:做好|做完|修好|改好|完成).{0,12}(?:给我验|让我验收|等我验收|停下来等我)|(?:review|accept|check) (?:this|each) (?:step|item|part)|(?:stop|pause|wait).{0,18}(?:for (?:my )?(?:review|acceptance)|after (?:each|this) (?:item|step))/iu;
 const boundary=/(?:先不|不要|不许|不能|禁止|只做|只改|仅限|不得)|\b(?:do not|don't|must not|never|only (?:edit|use|run)|without)\b/iu;
-const taskSwitch=/^(?:换个(?:任务|话题)|换一个(?:任务|话题)|新任务|另一个任务|先不谈这个|new task\b|different task\b|switch(?:ing)? (?:tasks|topics)\b|unrelated question\b)/iu;
+const taskSwitch=/^(?:换(?:一)?个(?:任务|话题|项目)|新(?:任务|话题|项目)|另一个任务|先不谈这个|new (?:task|topic|project)\b|different task\b|switch(?:ing)? (?:tasks|topics)\b|unrelated question\b)/iu;
 const cancel=/(?:先暂停|暂停(?:任务|工作)|取消(?:这|该|任务|需求|计划)|先不做|不用(?:继续|再做)|不用了|别做了|先等等|等我通知)|\b(?:cancel (?:it|this|that|the task)|stop (?:work|here|for now)|hold off|on hold|never mind|wait for my signal)\b/iu;
 const failure=/(?:未通过|不通过|失败|没修好|仍有问题|还是有问题|尚未修复|仍未修复|无法使用|验收未完成)|\b(?:failed|failing|broken|unresolved (?:bug|defect)|still (?:broken|failing)|did not pass|not (?:yet )?(?:working|passed))\b/iu;
 const partial=/(?:阶段(?:性|进度)|开发中|部分完成|尚未完成|仍未完成|尚未验收|未到.{0,6}验收|不是最终|暂未完成|仍待|还在(?:继续|进行)|下一步(?:我|会)|正在(?:开发|执行|处理|实现))|\b(?:in progress|intermediate|partial(?:ly)?|not (?:yet )?(?:final|complete|ready)|still (?:working|pending)|I(?:'ll| will) (?:continue|proceed))\b/iu;
@@ -57,7 +57,7 @@ const fixedAfterFailure=/(?:已(?:经)?(?:修复|修好|修正)|复测(?:已)?�
 const priorProblem=/(?:仍有问题|不工作|还是(?:空的|空白|不行)|未解决|没解决|没有通过|仍有缺陷)|\b(?:still blank|doesn't work|does not work|unresolved|not fixed)\b/iu;
 const localScene=text=>acceptText.test(text)?'accept':planText.test(text)?'plan':advanceText.test(text)?'advance':requestText.test(text)?'remind':boundary.test(text)?'answer':null;
 const privateEvidence=new WeakMap();
-const eligible=m=>m!=null&&m.source?.form===undefined&&((m.role==='user'&&m.source?.kind==='user')||(m.role==='assistant'&&m.source?.kind==='model'&&!m.interrupted));
+const eligible=m=>m!=null&&!m.interrupted&&m.source?.form===undefined&&((m.role==='user'&&m.source?.kind==='user')||(m.role==='assistant'&&m.source?.kind==='model'));
 function visible(m,max){
   if(!Array.isArray(m.content)||m.content.length>64||m.content.some(b=>b?.type==='tool-call'))return null;
   const pieces=[];let size=0,truncated=false;
@@ -90,14 +90,34 @@ function taskIndex(dialogue){
   }
   return index;
 }
-/** Six recent human turns plus at most four short, source-addressed agreement fragments. */
+// No raw examples are retained to compute the local summary. Space counts only
+// within Han phrases: ordinary English word breaks do not imply a Han preference.
+function expressionFeatures(samples){
+  const lengths=samples.map(s=>Array.from(s).length).sort((a,b)=>a-b);
+  const result={samples:lengths.length};
+  if(lengths.length<2)return result;
+  result.medianChars=lengths[Math.floor((lengths.length-1)/2)];
+  const han=samples.filter(s=>/\p{Script=Han}.*\p{Script=Han}/u.test(s));
+  const vote=(rows,pattern,a,b)=>{
+    const yes=rows.filter(s=>pattern.test(s)).length;
+    return rows.length<2||yes*2===rows.length?null:yes*2>rows.length?a:b;
+  };
+  const ending=vote(samples,/[。！？!?.,，；;…]$/u,'punctuated','plain');
+  const spacing=vote(han,/\p{Script=Han}[ \t　]+\p{Script=Han}/u,'spaced','compact');
+  if(ending)result.ending=ending;if(spacing)result.spacing=spacing;
+  return result;
+}
+const goalCue=/(?:目标|需求|计划|优先|我想|我希望|需要|请|帮我|先.{1,40}再|分.{1,4}阶段|\b(?:goal|objective|requirements?|please|i want|i need|first .{1,64} then)\b)/iu;
+const privateText=/(?:```|https?:\/\/|[A-Za-z]:[\\/]|(?:^|\s)\/(?:home|Users|var|etc|tmp)\/|[\w.+-]+@[\w.-]+\.|(?:api[ _-]?key|secret|password|bearer|token|密钥|密码|令牌)\s*[:=： ]|\bsk-[\w-]{4,})/iu;
+/** Six recent human turns, four agreement fragments and up to two complete earlier goal rows. */
 export function replyContext(messages,{excludeStyleIds,styles}={}){
   if(!Array.isArray(messages))throw TypeError('Expected one conversation');
-  const dialogue=[],agreements=[],pieces=new Map(),local=new Map(),profile=new Map();let turns=0,chars=0,omitted=false,collecting=true;
+  const dialogue=[],agreements=[],goals=[],samples=[],pieces=new Map(),local=new Map(),profile=new Map();let turns=0,chars=0,omitted=false,collecting=true;
   for(let i=messages.length-1,scanned=0;i>=0;i--){
     // A tool-heavy turn may have hundreds of non-dialogue surface nodes.
-    if(scanned++>=(turns?200:2000)){omitted=true;break;}
+    if(scanned++>=2000){omitted=true;break;}
     const m=messages[i];if(!eligible(m))continue;
+    if(!collecting&&m.role==='assistant')continue;
     // Give the latest human instruction the unused dialogue budget before
     // older history. An artificially clipped request cannot prove a decision.
     const cap=m.role==='assistant'&&dialogue.length===0?16000:m.role==='user'&&turns===0&&collecting?22000:4000;
@@ -108,7 +128,16 @@ export function replyContext(messages,{excludeStyleIds,styles}={}){
     else omitted=true;
     if(m.role==='user'){
       if(!v.truncated){
-        for(const part of v.pieces){for(const sentence of part.split(/[。！？!?；;\n]/u)){
+        const authored=typeof m.id==='string'&&!!m.id.trim()&&!excludeStyleIds?.has(m.id);
+        if(authored&&v.pieces.length===1&&!privateText.test(v.text)){
+          if(collecting&&v.text.length<=120&&!/[\r\n]/u.test(v.text)&&!danger.test(v.text)&&!permissionChange.test(v.text))samples.push(v.text);
+          if(!collecting&&v.text.length<=480&&goalCue.test(v.text)&&!shortDecision.test(v.text)&&!cancel.test(v.text)){
+            // Keep the nearest explicit request and the original objective, not
+            // every old detail. These are context only, never approval evidence.
+            goals[Math.min(goals.length,1)]={id,text:v.text};
+          }
+        }
+        if(!privateText.test(v.text))for(const part of v.pieces){for(const sentence of part.split(/[。！？!?；;\n]/u)){
           const text=sentence.trim();if(!text||text.length>240||agreements.length>=4)continue;
           const kind=finalOnly.test(text)?'final-review':stepReview.test(text)?'step-review':cancel.test(text)?'hold':boundary.test(text)?'boundary':null;
           if(kind&&!agreements.some(a=>a.kind===kind||(['final-review','step-review'].includes(kind)&&['final-review','step-review'].includes(a.kind)))){
@@ -119,7 +148,7 @@ export function replyContext(messages,{excludeStyleIds,styles}={}){
           const scene=shortDecision.test(v.text)?null:localScene(v.text);if(scene&&!local.has(scene))rememberStyle(local,scene,v.text);
         }
       }
-      if(taskSwitch.test(v.text)){omitted||=i>0;break;}
+      if(v.pieces.some(s=>taskSwitch.test(s))||(!collecting&&v.truncated)){omitted||=i>0;break;}
     }
   }
   for(const row of Array.isArray(styles)?styles.slice(0,5):[]){if(intents.has(row?.intent)&&['short','medium'].includes(row.brevity))profile.set(row.intent,{intent:row.intent,brevity:row.brevity,...allowedOpeners[row.intent].includes(row.opener)&&{opener:row.opener}});}
@@ -130,8 +159,72 @@ export function replyContext(messages,{excludeStyleIds,styles}={}){
     const scene=planSignal.test(proposal.text)?'plan':advanceText.test(proposal.text)?'advance':null;
     if(scene&&!local.has(scene))rememberStyle(local,scene,reply.text);
   }
-  const context={dialogue,taskIndex:index,agreements:agreements.reverse(),style:{local:[...local.values()],profile:[...profile.values()]},earlierHistoryOmitted:omitted,textChars:chars};
+  const context={dialogue,taskIndex:index,agreements:agreements.reverse(),goals:goals.reverse(),style:{local:[...local.values()],profile:[...profile.values()],features:expressionFeatures(samples)},earlierHistoryOmitted:omitted,textChars:chars};
   privateEvidence.set(context,pieces);return context;
+}
+
+/** Deliberately approximate. Measure escaped wire JSON, not just raw message
+ * length. ASCII averages three characters/token, Han one, other scripts and
+ * emoji conservatively cost their UTF-16 width. No tokenizer or network I/O. */
+export function estimatePredictionTokens(text){
+  let units=0;
+  for(let i=0;i<text.length;i++)units+=text.charCodeAt(i)<128?1:3;
+  return Math.ceil(units/3);
+}
+function predictionStyle(style,examples,preferences){
+  const prefs={length:['short','normal'].includes(preferences?.length)?preferences.length:'auto',tone:preferences?.tone==='direct'?'direct':'adaptive'};
+  if(['plain','punctuated'].includes(preferences?.ending))prefs.ending=preferences.ending;
+  if(['spaced','compact'].includes(preferences?.spacing))prefs.spacing=preferences.spacing;
+  const selected=[];
+  for(const row of Array.isArray(examples)?examples.slice(0,24):[]){
+    if(!intents.has(row?.intent)||!string(row.text,80)||/[\r\n]/u.test(row.text)||privateText.test(row.text)||danger.test(row.text)||permissionChange.test(row.text)||selected.some(x=>x.text===row.text))continue;
+    selected.push({intent:row.intent,text:row.text});if(selected.length===4)break;
+  }
+  return {local:style.local,profile:style.profile,features:style.features,preferences:prefs,examples:selected};
+}
+/** The host keeps replyContext for local verification and stale-source checks.
+ * Wire context never splices or clips evidence. Only full chronological rows
+ * survive; dropped rows cannot manufacture new proposal/reply adjacency. */
+export function predictionContext(context,{automatic=false,examples=[],preferences={}}={}){
+  if(!privateEvidence.has(context))return null;
+  const {dialogue,taskIndex:index}=context;
+  const user=dialogue.findLast(row=>row.role==='user'),assistant=dialogue.at(-1);
+  if(assistant?.role!=='assistant'||assistant.truncated||user?.truncated||(!user&&(automatic||context.earlierHistoryOmitted)))return null;
+  const selected=new Set([assistant.id]);if(user)selected.add(user.id);
+  // A clipped proposal followed by a short confirmation has no safe meaning.
+  const prior=dialogue[dialogue.indexOf(user)-1];
+  if(user&&shortDecision.test(user.text)&&prior?.role==='assistant'&&prior.truncated)return null;
+  const style=predictionStyle(context.style,examples,preferences);
+  const interaction={role:'user_message_prediction',trigger:automatic?'automatic':'manual',display:'composer_suggestion',userReviewRequired:true,autoSend:false};
+  const goals=[];
+  const project=()=>{
+    const rows=dialogue.filter(row=>selected.has(row.id));
+    const task={request:selected.has(index.request)?index.request:null,terminal:assistant.id,
+      constraints:index.constraints.filter(id=>selected.has(id)),reports:index.reports.filter(id=>selected.has(id)),
+      handoffs:index.handoffs.filter(p=>selected.has(p.reply)&&selected.has(p.proposal))};
+    return {dialogue:rows,taskIndex:task,agreements:context.agreements,goals,style,interaction,
+      earlierHistoryOmitted:context.earlierHistoryOmitted||rows.length!==dialogue.length,
+      textChars:rows.reduce((n,row)=>n+row.text.length,0)};
+  };
+  const fits=()=>estimatePredictionTokens(JSON.stringify(project()))<=REPLY_CONTEXT_POLICY.maxPredictionTokens;
+  // Agreements and the latest decision chain are more important than examples.
+  for(const pair of index.handoffs)if(pair.reply===user?.id)selected.add(pair.proposal);
+  while(style.examples.length&&!fits())style.examples.pop();
+  if(!fits())return null;
+  const add=row=>{
+    if(!row||row.truncated||selected.has(row.id))return;
+    selected.add(row.id);if(!fits())selected.delete(row.id);
+  };
+  const recent=[...dialogue].reverse();
+  for(const row of recent)if(index.constraints.includes(row.id)||row.id===index.request)add(row);
+  // Never resurrect an older affirmative goal while omitting a new restriction.
+  if(index.constraints.some(id=>!selected.has(id)))return null;
+  for(const row of context.goals){
+    if(context.agreements.some(a=>a.id===row.id&&a.text===row.text))continue;
+    goals.push(row);if(!fits())goals.pop();
+  }
+  for(const row of recent)add(row);
+  return structuredClone(project());
 }
 
 const exact=(o,keys)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));

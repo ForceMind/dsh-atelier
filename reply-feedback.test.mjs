@@ -16,6 +16,16 @@ function fixture(candidate=accept){
   return {rows,samples,session,ledger,id,feedback,commit,at:t=>{time=t;}};
 }
 
+test('free predictions count only attributed outcomes without learning or recording text',()=>{
+ for(const [action,text,expected] of [['inserted','还有什么没做','sent'],['inserted','还有什么没做，继续','edited'],['inserted','换一个话题',null],['dismissed','还有什么没做',null]]){
+  const rows=[assistant('a')],session={deriveMessages:()=>rows},out=[];
+  const ledger=createReplyFeedback({onOutcome:(s,event)=>{assert.equal(s,session);out.push(event);},onSample:assert.fail});
+  const offerId=ledger.offer(session,'a','scope',{intent:'free',target:'任务',text:'还有什么没做'});assert.ok(offerId);
+  assert.ok(ledger.feedback(session,{offerId,sourceMessageId:'a',event:action}));assert.deepEqual(out,[]);
+  const m=user('u',text);rows.push(m);ledger.committed(session,m);ledger.committed(session,m);
+  assert.deepEqual(out,expected?[expected]:[]);
+ }
+});
 test('a local visibility shortcut is never an acceptance or a writing-style sample',()=>{
  const f=fixture({intent:'visibility',target:'滑块',text:'滑块回来了。'});
  assert.ok(f.feedback('inserted'));f.commit('滑块回来了。');

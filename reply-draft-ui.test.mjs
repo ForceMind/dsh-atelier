@@ -1,6 +1,31 @@
 import test from'node:test';import assert from'node:assert/strict';import{generateReplyDraft,acceptReplyDraft,replyDraftTab,scheduleReplyDraft,replyIdleDependencies,observeReplyDraftEditor,observeReplyComposer,replyDraftStatus,installReplyDraft,loadReplyOptions,replySuggestionStyles,restoreReplyCandidate,dismissReplyDraft,applyReplyDraftOutcome,requestReplyStyle}from'./reply-draft-ui.mjs';
 function fixture(){const inserts=[],calls=[];const state={sessionId:'s1',sourceMessageId:'a1',epoch:1,touch:0,editable:true,composing:false,editor:{},input:{draft:'',attachmentIds:[],draftRev:2,phase:'plain',occurrences:[]},session:{openState:'open',running:false,removed:false,pendingSubmissions:[]},actions:{captureInsertion:()=>({start:0,end:0,draftRev:2}),insertText:(...args)=>{inserts.push(args);return true;}}};let resolve;const call=(...args)=>{calls.push(args);return new Promise(r=>{resolve=r;});};return{state,inserts,calls,start:()=>generateReplyDraft({read:()=>({...state}),call}),finish:()=>resolve({text:'先列出步骤。',sourceMessageId:'a1',reasoningEffort:'low'})};}
-import {replyDraftFailureKey} from './reply-draft-ui.mjs';
+import {replyDraftFailureKey,requestReplyStats} from './reply-draft-ui.mjs';
+test('v8 manual and automatic free suggestions require attributed IDs; only visibility can be local',async()=>{
+ const {state}=fixture();
+ for(const automatic of [true,false]){
+  const base={kind:'candidate',origin:'model',intent:'free',text:'为什么？',sent:false,sourceMessageId:'a1',offerId:'o1',reasoningEffort:'low'};
+  const get=patch=>generateReplyDraft({automatic,read:()=>state,call:async()=>({...base,...patch})});
+  assert.deepEqual((await get({})).result,base);
+  for(const patch of [{offerId:''},{offerId:undefined},{offerId:' x'},{intent:'invalid'},{origin:'local'},{origin:'other'},{origin:'model',intent:'advance',offerId:undefined}])assert.equal((await get(patch)).reason,'invalid');
+ }
+});
+test('session controls send exact fields and discard extraneous text in stats',async()=>{
+ const calls=[],preferences={length:'auto',tone:'direct'};
+ const call=async(action,payload)=>{calls.push([action,payload]);return {attempts:3,generated:2,inserted:1,dismissed:1,sent:1,edited:0,preferences:{...preferences,raw:'PRIVATE'},last:{durationMs:123,contextEstimate:1414,origin:'model',key:'PRIVATE',text:'PRIVATE'}};};
+ const stats=await requestReplyStats(call,'s1');assert.equal(stats.last.key,'none');assert.ok(!JSON.stringify(stats).includes('PRIVATE'));
+ await requestReplyStats(call,'s1',{preferences:{...preferences,raw:'PRIVATE'}});await requestReplyStats(call,'s1',{reset:true});
+ for(const patch of [{preferences:{length:'raw',tone:'direct'}},{reset:true,preferences},{reset:false},{send:true}])await assert.rejects(requestReplyStats(call,'s1',patch));
+ assert.deepEqual(calls,[['reply-stats',{sessionId:'s1'}],['reply-stats',{sessionId:'s1',preferences}],['reply-stats',{sessionId:'s1',reset:true}]]);
+});
+test('example deletion sends only an identifier and disabled samples never return to the panel',async()=>{
+ const calls=[],item={id:'ex1',intent:'plan',text:'好的 开始',raw:'PRIVATE'};
+ const call=async(action,payload)=>{calls.push([action,payload]);return {enabled:true,styles:[],examples:{enabled:payload.op==='examples-on',items:[item]}};};
+ const yes=await requestReplyStyle(call,'examples-on');assert.equal(yes.examples.items.length,1);assert.ok(!JSON.stringify(yes).includes('PRIVATE'));
+ assert.deepEqual((await requestReplyStyle(call,'examples-off')).examples.items,[]);
+ await requestReplyStyle(call,'remove-example','ex1');assert.deepEqual(calls.at(-1),['reply-style',{op:'remove-example',id:'ex1'}]);
+ await assert.rejects(requestReplyStyle(call,'remove-example',' '));await assert.rejects(requestReplyStyle(call,'read','ex1'));assert.equal(calls.length,3);
+});
 test('message-only RPC errors and abstentions render distinct, localized, allowlisted statuses',async()=>{
  const {state}=fixture(),cn=new Set(),en=new Set();
  for(const key of ['auth','forbidden','limited','server','timeout','cancelled','network','low','model','output','failed','changed','unsafe','stale','in-progress','unsupported']){

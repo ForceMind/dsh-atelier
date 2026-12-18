@@ -2,7 +2,7 @@
 // The Host caller must pass committed appends (never input edits or UI 'send' claims).
 import {createHash,randomUUID} from 'node:crypto';
 const hash=s=>createHash('sha256').update(s).digest('hex');
-const TTL=300_000, intents=new Set(['plan','accept','advance','remind','answer','visibility']);
+const TTL=300_000, intents=new Set(['plan','accept','advance','remind','answer','visibility','free']);
 export const replyMetadata = message => message?.role==='system'||message?.role==='developer'||(
  message?.role==='user'&&message.source?.kind&&message.source.kind!=='user'&&(
   ['snapshot','catalog','instructions'].includes(message.source.form)||
@@ -81,7 +81,7 @@ function authoredScene(text,{body,prior}){
   if(!plan.test(ask)&&!/开始|执行|实施|采用|\b(?:proceed|start)\b/iu.test(ask)&&!/^(?:请确认|等你确认|please confirm)$/iu.test(ask))return null;
   return /^(?:开始|执行|开始执行|开始实施|开始吧|执行吧|(?:就)?按(?:这套|这个|该)(?:方案|计划)(?:来|做|实施|执行)?|(?:use|follow|go ahead with) (?:this|that|the) (?:plan|proposal))$/iu.test(reply)?'plan':null;
 }
-export function createReplyFeedback({onSample=()=>{},now=Date.now,newId=randomUUID}={}){
+export function createReplyFeedback({onSample=()=>{},onOutcome=()=>{},now=Date.now,newId=randomUUID}={}){
   const sessions=new WeakMap();
   function state(session){let s=sessions.get(session);if(!s){s={offer:null,observedSource:null,scopeAliases:new Map(),ignored:new Map(),exclude:new Map()};sessions.set(session,s);}return s;}
   function fresh(o){const t=now();return Number.isFinite(t)&&t>=o.created&&t<o.expires;}
@@ -132,10 +132,19 @@ export function createReplyFeedback({onSample=()=>{},now=Date.now,newId=randomUU
     if(!o.inserted||!fresh(o)||source.id!==o.sourceId)return;
     const wording=s=>canonical(s).replace(/[,\s]+/gu,'');
     const same=wording(text)===wording(o.text);
+    // Count only attributable sends. Replacing a draft entirely is not adopting it.
+    const a=wording(text),b=wording(o.text);
+    const kept=b.length>=2&&a.startsWith(b)&&a.length<=b.length*2&&!uncertain.test(text)&&!sensitive.test(text);
     const context=evidence(rows,sourceIndex,s.exclude);
+    const rewritten=!same&&o.intent!=='free'&&o.intent!=='visibility'&&context&&(compatible(o,text)||authoredScene(text,context)===o.intent);
+    if(same||kept||rewritten)onOutcome(session,same?'sent':'edited');
+    if(o.intent==='free'){
+      if(same)remember(s.exclude,m.id,true,256);
+      return;
+    }
     // An insertion alone is not evidence that the final words express this
     // intent. Never attribute negative feedback, new tasks or ambiguous edits.
-    if(!same&&(!context||(!compatible(o,text)&&authoredScene(text,context)!==o.intent)))return;
+    if(!same&&!rewritten)return;
     remember(s.scopeAliases,m.id,o.task,128);
     if(same)remember(s.exclude,m.id,true,256);
     if(context&&o.intent!=='visibility'&&![text,o.target,o.text].some(t=>sensitive.test(t)||uncertain.test(t)))onSample(o.intent,text,{edited:!same});
