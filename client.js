@@ -782,7 +782,7 @@ window.__ModuleLoader__.load({
         const subscribe=React.useCallback(fn=>d.store.subscribe(fn),[d]);
         const state=React.useSyncExternalStore(subscribe,()=>d.store.getSnapshot());
         const snapshotView=effortView(state),[draft,setDraft]=React.useState(null);
-        const mounted=React.useRef(false),writing=React.useRef(null),slider=React.useRef(null),drag=React.useRef(null);
+        const mounted=React.useRef(false),writing=React.useRef(null),slider=React.useRef(null),drag=React.useRef(null),routeRef=React.useRef(null),preserveRef=React.useRef(null);
         const [working,setWorking]=React.useState(false),[notice,setNotice]=React.useState(''),[hover,setHover]=React.useState(-1);
         // Removing or disabling the focused button while the directory saves would
         // close the menu before we can verify the projection and record memory.
@@ -795,6 +795,15 @@ window.__ModuleLoader__.load({
         },[d]);
         React.useEffect(()=>{setNotice('');},[d,v.provider,v.model]);
         React.useLayoutEffect(()=>{drag.current=null;setDraft(null);setHover(-1);},[v.key,d,p.locked]);
+        // Native model selection can write the new model with its catalog default
+        // and drop the current session effort. Preserve only a level the new model
+        // explicitly advertises; never invent or copy a level across capabilities.
+        React.useEffect(()=>{
+          const previous=routeRef.current;
+          routeRef.current=v.state==='ready'?{provider:v.provider,model:v.model,explicit:v.explicit,currentId:v.currentId}:previous;
+          if(!previous||v.state!=='ready'||previous.provider!==v.provider||previous.model===v.model||!previous.explicit||!previous.currentId||!v.levels.some(x=>x.id===previous.currentId)||v.currentId===previous.currentId||preserveRef.current===v.key)return;
+          preserveRef.current=v.key;void apply(previous.currentId);
+        },[v.key,v.state,v.provider,v.model,v.explicit,v.currentId,v.levels]);
         const box=(...children)=>h('div',{className:'atelier-flight',role:'group','aria-label':title(zh),'data-ready':v.state==='ready'?'':undefined},h('style',null,css),...children);
         // The root menu owns directory loading and retry, including after reconnect.
         if(v.state==='error')return null;
@@ -898,7 +907,7 @@ window.__ModuleLoader__.load({
      'no-context':['可用上下文不足','Not enough context'],abstained:['模型未建议回复','No suggestion from the model'],
      invalid:['建议格式不符合要求','Invalid suggestion format'],filtered:['未通过建议检查','Suggestion filtered out'],
      duplicate:['已略过重复建议','Duplicate suggestion skipped'],disabled:['自动生成已关闭','Automatic suggestions are off'],
-     unsafe:['涉及新授权，请自行决定','New authorization requires your decision'],stale:['已被更新的决定取代','Superseded by a newer decision'],
+      unsafe:['候选包含敏感决定，由你决定是否发送','Candidate contains a sensitive decision; you decide whether to send'],stale:['已被更新的决定取代','Superseded by a newer decision'],
      unsupported:['建议缺少依据','Not enough evidence for a suggestion'],'in-progress':['任务正在执行，无需催促','Work is already in progress'],
     };
     const replyFailureMessages={
@@ -1302,7 +1311,7 @@ window.__ModuleLoader__.load({
           let stopped=false;let pollTimer;let lastReport=0;
           activity=installChatActivity(ctx.locale,{onDiagnostic:value=>{
             if(stopped||Date.now()-lastReport<5000)return;lastReport=Date.now();
-            call('client-report',{runtime:{...value,build:'atelier-1.8.0-dev.11'}}).catch(error=>console.error('[atelier] client diagnostic:',error));
+            call('client-report',{runtime:{...value,build:'atelier-1.8.0-dev.13'}}).catch(error=>console.error('[atelier] client diagnostic:',error));
           }});
           async function refreshDisplay(){
             try{const display=await call('display');if(!stopped){activity.configure(display);updateSidebar(display);}}catch(error){console.error('[atelier] display settings:',error);}
@@ -1322,7 +1331,7 @@ window.__ModuleLoader__.load({
           const[stop,setStop]=React.useState(null);const hotRef=React.useRef(new Set());hotRef.current=new Set(options.snap?Object.values(summaries??{}).filter(row=>sessionRecency(row,now).hot).map(row=>row.id):[]);
           React.useEffect(()=>observeRecentStops(document,()=>hotRef.current,setStop),[]);
           const result=React.useMemo(()=>recentSessionStyles(Object.values(summaries??{}),now,options,stop),[summaries,now,options,stop]);
-          React.useEffect(()=>{call('client-report',{runtime:{build:'atelier-1.8.0-dev.11',sidebar:{recent:result.recent,hot:result.hot,marks:options.marks,snap:options.snap,mode:result.mode}}}).catch(error=>console.error('[atelier] sidebar diagnostic:',error));},[result.recent,result.hot,options]);
+          React.useEffect(()=>{call('client-report',{runtime:{build:'atelier-1.8.0-dev.13',sidebar:{recent:result.recent,hot:result.hot,marks:options.marks,snap:options.snap,mode:result.mode}}}).catch(error=>console.error('[atelier] sidebar diagnostic:',error));},[result.recent,result.hot,options]);
           return h('style',{'data-atelier-sidebar':'recent-v1'},result.css);
         }
         function ActivityMonitor(props){
@@ -1428,7 +1437,7 @@ window.__ModuleLoader__.load({
           React.useEffect(()=>{setOpened(null);},[props.sessionId]);
           const clickable=kind=>({onClick:openDetails(kind),expanded:opened?.kind===kind,controls:popoverId});
           React.useEffect(()=>{
-            call('client-report',{runtime:{build:'atelier-1.8.0-dev.11',footer:{mode:'metrics-only',iconCount:8,speed:speed?.label??'—',family:modelFamily(model),model,input:compactNumber(usage.inputTokens),output:compactNumber(usage.outputTokens),cache:compactNumber(usage.cacheReadTokens),elapsed:compactDuration(elapsed),cost:costs,animation:modelFamily(model)==='gpt'?'orbital':'model-icon',clickable:true,popoverKind:opened?.kind??'',popoverNative:typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype.showPopover==='function'}}}).catch(error=>console.error('[atelier] footer diagnostic:',error));
+            call('client-report',{runtime:{build:'atelier-1.8.0-dev.13',footer:{mode:'metrics-only',iconCount:8,speed:speed?.label??'—',family:modelFamily(model),model,input:compactNumber(usage.inputTokens),output:compactNumber(usage.outputTokens),cache:compactNumber(usage.cacheReadTokens),elapsed:compactDuration(elapsed),cost:costs,animation:modelFamily(model)==='gpt'?'orbital':'model-icon',clickable:true,popoverKind:opened?.kind??'',popoverNative:typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype.showPopover==='function'}}}).catch(error=>console.error('[atelier] footer diagnostic:',error));
           },[model,usage.inputTokens,usage.outputTokens,usage.cacheReadTokens,running,costs,speed?.label,opened?.kind]);
           return h('div',{className:'atelier atelier-dock','data-atelier-footer':'metrics-only','data-model-family':modelFamily(model)},
             h('button',{type:'button',className:'atelier-cell model','data-metric-tip':`${t('model')}: ${model}`,'aria-label':`${t('model')}: ${model}, ${provider}`,'aria-haspopup':'dialog','aria-expanded':opened?.kind==='model','aria-controls':opened?.kind==='model'?popoverId:undefined,onClick:openDetails('model')},h(ModelGlyph,{model,running}),h('span',{className:'atelier-value'},model),h('span',{className:'atelier-provider'},provider)),
