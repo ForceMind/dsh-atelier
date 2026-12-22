@@ -4,6 +4,8 @@ All notable public-release changes are documented here. Versions follow Semantic
 
 ## [Unreleased] — standalone workbench
 
+- dev.12: candidates may now express approvals, tests, observations and execution choices without being treated as execution. Only technical leaks, role/format errors, duplicates and stale sources remain blocked.
+
 - dev.11: unify automatic and manual user-message prediction. Add bounded task context, session tone and length, session-only usage counters, separately opt-in short examples and a 100-dialogue synthetic replay suite.
 
 - dev.10: index recent handoffs, decisions and reports for reply drafting. Validate concise plan approvals, suppress outdated reminders, apply scene-specific style to evidence-backed decisions and separate safe failure diagnostics from abstentions.

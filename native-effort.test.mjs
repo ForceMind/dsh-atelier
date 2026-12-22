@@ -30,6 +30,13 @@ test('provider-local advertised capabilities only; no defaults borrowed from ano
   assert.equal(effortView({...s,routable:false}).state,'missing');
   assert.equal(effortView({...s,status:'error'}).state,'error');
 });
+test('a model switch preserves an explicit effort only when the new model advertises it',()=>{
+  const current=snapshot('route-a',['low','high']);current.current.reasoningEffort='high';
+  const previous=effortView(current),compatible=snapshot('route-a',['low','high']);compatible.groups.find(g=>g.id==='route-a').models[0].id='other';compatible.current={provider:'route-a',model:'other'};
+  assert.equal(previous.explicit,true);assert.ok(effortView(compatible).levels.some(row=>row.id===previous.currentId));
+  const incompatible=snapshot('route-a',['low']);incompatible.groups.find(g=>g.id==='route-a').models[0].id='other';incompatible.current={provider:'route-a',model:'other'};
+  assert.equal(effortView(incompatible).levels.some(row=>row.id===previous.currentId),false);
+});
 test('DeepSeek off follows the official selector; third-party levels keep their ids',()=>{
   for(const provider of ['deepseek-official','deepseek-account']){
     assert.equal(effortView(snapshot(provider,['off','low'])).levels.length,1);

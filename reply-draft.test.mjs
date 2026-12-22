@@ -164,16 +164,17 @@ test('failed or unrelated repair cannot produce a positive local answer or fall 
  }
 });
 
-test('neither path offers to repeat an observation request or invent its outcome',async()=>{
+test('both paths allow editable results but reject a role reversal; no automatic send',async()=>{
  const prompt='等我这条回复结束后，保持输入框为空，看看自动回复能否恢复。如果仍然报错，下一步就需要进一步定位具体的 API 错误。';
  const report={...delivery,content:[{type:'text',text:prompt}]};
  const request={...user,content:[{type:'text',text:'自动回复还没好'}]};
  const pledge='我会按你说的在回复结束后保持输入框为空，观察自动回复是否出现；如果仍然没有，我会把「回复建议」里的最新状态提示发给你，继续定位具体的 API 错误。';
  for(const auto of [true,false])for(const [text,reason] of [[pledge,'echo'],['我先试试，稍后再反馈。','echo'],['这项通过。','observation'],['自动回复出现了。','observation'],['仍然没出现。','observation']]){
-   const raw=auto?JSON.stringify({...approval,text,target:'自动回复',userQuote:request.content[0].text,assistantQuote:prompt}):text;
+   const raw=auto?JSON.stringify({text}):text;
    const f=fixture({chunks:streamText(raw)});f.agent.session.deriveMessages=()=>[request,report];
    const result=await f.service.generate('s',{automatic:auto});
-   assert.deepEqual(result,noOffer(reason));assert.equal(f.calls(),1);
+   if(reason==='echo')assert.deepEqual(result,noOffer(reason));else {assert.equal(result.kind,'candidate');assert.equal(result.text,text);assert.equal(result.sent,false);}
+   assert.equal(f.calls(),1);assert.equal(f.service.stats('s').sent,0);
  }
 });
 

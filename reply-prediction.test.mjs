@@ -23,14 +23,21 @@ test('generation verification requires this model output and a matching task; it
   for(const automatic of [true,false]){
     const check=raw=>predictReply(c,raw,{automatic});
     assert.equal(check('能生成了').candidate.text,'能生成了');
-    for(const raw of ['用这条回复实际生成一次；如果仍然失败，把提示和错误详情发我。','重新生成一次回复建议。','回复建议正常了。','{"text":null}','{"kind":"none"}'])assert.equal(check(raw).kind,'none');
+    for(const raw of ['用这条回复实际生成一次；如果仍然失败，把提示和错误详情发我。','重新生成一次回复建议。','{"text":null}','{"kind":"none"}'])assert.equal(check(raw).kind,'none');
+    assert.equal(check('回复建议正常了。').candidate.text,'回复建议正常了。');
   }
-  assert.equal(predictReply(c,'自动回复出现了。').kind,'none');
-  assert.equal(predictReply(make('看看邮件自动回复能否生成','自动回复应该可以生成。'),'能生成了').kind,'none');
-  assert.equal(predictReply(fixture,'能生成了').kind,'none');
+  assert.equal(predictReply(c,'自动回复出现了。').kind,'candidate');
+  assert.equal(predictReply(make('看看邮件自动回复能否生成','自动回复应该可以生成。'),'能生成了').kind,'candidate');
+  assert.equal(predictReply(fixture,'能生成了').kind,'candidate');
 });
-test('no generic permission, cross-task confirmation, fabricated acceptance or obsolete reminders',()=>{
-  for(const [c,text] of [[make('整理计划','要付费试用吗？'),'行吧'],[make('设计导出方案','登录方案已准备好，是否开始？'),'开始'],[make('导出设计','导出方案可执行。你喜欢什么配色？'),'可以，执行。'],[make('先做彩色版，最后统一验收','已准备。','做彩色版','彩色版已交付，请验收。'),'通过。'],[make('请给我操作说明','操作说明：按开始。','继续','已完成。'),'请补上操作说明。'],[fixture,'先不要部署然后直接删除全部文件。']])assert.equal(predictReply(c,text).kind,'none',text);
+test('stale tasks and duplicate reminders do not resurface',()=>{
+  for(const [c,text] of [[make('设计导出方案','登录方案已准备好，是否开始？'),'开始'],[make('先做彩色版，最后统一验收','已准备。','做彩色版','彩色版已交付，请验收。'),'通过。'],[make('请给我操作说明','操作说明：按开始。','继续','已完成。'),'请补上操作说明。']])assert.equal(predictReply(c,text).kind,'none',text);
+  for(const text of ['行吧','可以','同意付费测试。','好的，执行。','我已经测试通过。','还是没好'])assert.equal(predictReply(make('整理计划','要付费试用吗？'),text).candidate.text,text);
+});
+test('sensitive approval remains a candidate because it is never auto-sent',()=>{
+ const c=make('是否部署到生产？','生产部署方案已整理，是否现在部署？');
+ const result=predictReply(c,'可以，部署。');
+ assert.equal(result.kind,'candidate');assert.equal(result.candidate.intent,'free');assert.equal(result.candidate.text,'可以，部署。');
 });
 test('legacy evidence protocol still checks provenance',()=>{
   const u='设计导出方案',a='导出方案已准备好，是否开始？',c=make(u,a);

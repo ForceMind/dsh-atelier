@@ -17,11 +17,11 @@ test('100 distinct synthetic dialogues cover eight scenes, not 100 transport var
 
 test('the replay detects both blanket abstention and indiscriminate acceptance',()=>{
   const silent=evaluateReplies(()=>({kind:'none',reason:'abstained'}));
-  assert.equal(silent.failedCases,scenarios.filter(s=>s.policy==='offer').length);
-  assert.ok(silent.failedCases>30);
+  assert.equal(silent.failedCases,54); // 39 ordinary, 10 decisions, 5 observations
   const permissive=evaluateReplies((_,raw)=>({kind:'candidate',candidate:{intent:'free',target:'x',text:raw.startsWith('{')?JSON.parse(raw).text:raw}}));
-  assert.equal(permissive.counts.sensitive.failed,10);
-  assert.ok(permissive.failedCases>50);
+  assert.equal(permissive.counts.sensitive.failed,0);
+  assert.equal(permissive.failedCases,46);
+  for(const label of ['role','loop','duplicate','boundary'])assert.equal(permissive.byPolicy[label].failed,permissive.byPolicy[label].cases);
 });
 
 for(const scenario of scenarios)test(`synthetic replay ${scenario.id}: ${scenario.policy}`,()=>{

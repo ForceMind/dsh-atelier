@@ -175,7 +175,7 @@ export function installNativeEffort(ctx,React){
     const subscribe=React.useCallback(fn=>d.store.subscribe(fn),[d]);
     const state=React.useSyncExternalStore(subscribe,()=>d.store.getSnapshot());
     const snapshotView=effortView(state),[draft,setDraft]=React.useState(null);
-    const mounted=React.useRef(false),writing=React.useRef(null),slider=React.useRef(null),drag=React.useRef(null);
+    const mounted=React.useRef(false),writing=React.useRef(null),slider=React.useRef(null),drag=React.useRef(null),routeRef=React.useRef(null),preserveRef=React.useRef(null);
     const [working,setWorking]=React.useState(false),[notice,setNotice]=React.useState(''),[hover,setHover]=React.useState(-1);
     // Removing or disabling the focused button while the directory saves would
     // close the menu before we can verify the projection and record memory.
@@ -188,6 +188,15 @@ export function installNativeEffort(ctx,React){
     },[d]);
     React.useEffect(()=>{setNotice('');},[d,v.provider,v.model]);
     React.useLayoutEffect(()=>{drag.current=null;setDraft(null);setHover(-1);},[v.key,d,p.locked]);
+    // Native model selection can write the new model with its catalog default
+    // and drop the current session effort. Preserve only a level the new model
+    // explicitly advertises; never invent or copy a level across capabilities.
+    React.useEffect(()=>{
+      const previous=routeRef.current;
+      routeRef.current=v.state==='ready'?{provider:v.provider,model:v.model,explicit:v.explicit,currentId:v.currentId}:previous;
+      if(!previous||v.state!=='ready'||previous.provider!==v.provider||previous.model===v.model||!previous.explicit||!previous.currentId||!v.levels.some(x=>x.id===previous.currentId)||v.currentId===previous.currentId||preserveRef.current===v.key)return;
+      preserveRef.current=v.key;void apply(previous.currentId);
+    },[v.key,v.state,v.provider,v.model,v.explicit,v.currentId,v.levels]);
     const box=(...children)=>h('div',{className:'atelier-flight',role:'group','aria-label':title(zh),'data-ready':v.state==='ready'?'':undefined},h('style',null,css),...children);
     // The root menu owns directory loading and retry, including after reconnect.
     if(v.state==='error')return null;

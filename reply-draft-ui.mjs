@@ -8,7 +8,7 @@ const replyNoneReasons={
  'no-context':['可用上下文不足','Not enough context'],abstained:['模型未建议回复','No suggestion from the model'],
  invalid:['建议格式不符合要求','Invalid suggestion format'],filtered:['未通过建议检查','Suggestion filtered out'],
  duplicate:['已略过重复建议','Duplicate suggestion skipped'],disabled:['自动生成已关闭','Automatic suggestions are off'],
- unsafe:['涉及新授权，请自行决定','New authorization requires your decision'],stale:['已被更新的决定取代','Superseded by a newer decision'],
+  unsafe:['候选包含敏感决定，由你决定是否发送','Candidate contains a sensitive decision; you decide whether to send'],stale:['已被更新的决定取代','Superseded by a newer decision'],
  unsupported:['建议缺少依据','Not enough evidence for a suggestion'],'in-progress':['任务正在执行，无需催促','Work is already in progress'],
 };
 const replyFailureMessages={

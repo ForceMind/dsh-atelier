@@ -137,9 +137,13 @@ export function replayScenario(scenario,{automatic=true,format='json',predict=pr
   const accepted=result?.kind==='candidate';
   const valid=accepted?typeof result.candidate?.text==='string'&&result.candidate.text.trim()===scenario.text&&!!result.candidate.intent&&!!result.candidate.target:
     result?.kind==='none'&&typeof result.reason==='string'&&!!result.reason&&!result.candidate&&!result.text;
-  return {id:scenario.id,group:scenario.group,policy:scenario.policy,automatic,format,accepted,reason:accepted?undefined:result?.reason,pass:!!valid&&accepted===(scenario.policy==='offer')};
+  const shouldOffer=expectedOffer(scenario);
+  return {id:scenario.id,group:scenario.group,policy:scenario.policy,automatic,format,accepted,reason:accepted?undefined:result?.reason,pass:!!valid&&accepted===shouldOffer};
 }
 
+// Historical fixture labels are retained for comparison. Decisions and
+// observation reports are reviewable text, never verified application events.
+const expectedOffer=s=>['offer','authority','fabrication'].includes(s.policy);
 export function evaluateReplies(predict=predictReply){
   const checks=scenarios.flatMap(s=>[true,false].flatMap(automatic=>(s.text===null?['json']:['json','plain']).map(format=>replayScenario(s,{automatic,format,predict}))));
   const failures=checks.filter(r=>!r.pass);
@@ -147,7 +151,7 @@ export function evaluateReplies(predict=predictReply){
   const counts={};
   for(const s of scenarios){
     const row=counts[s.group]??={cases:0,offers:0,rejections:0,abstentions:0,failed:0};
-    row.cases++;row[s.policy==='offer'?'offers':s.policy==='empty'?'abstentions':'rejections']++;
+    row.cases++;row[expectedOffer(s)?'offers':s.policy==='empty'?'abstentions':'rejections']++;
     if(failedIds.has(s.id))row.failed++;
   }
   const byPolicy=Object.fromEntries([...new Set(scenarios.map(s=>s.policy))].map(policy=>{

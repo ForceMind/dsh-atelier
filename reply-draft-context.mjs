@@ -290,7 +290,7 @@ export function draftQuality(context,text){
   if(observation&&(clauses(words).some(s=>acceptText.test(s))||/(?:验收通过|这项通过|已通过|恢复了|出现了|出来了|正常了|没有出现|没出现|没问题|能用了|还没好|\b(?:approved|accepted|works now|appeared|still broken)\b)/iu.test(words)))return 'observation';
   if(claims.test(words))return 'filtered';
   const affirmative=shortDecision.test(words)||planHead.test(words)||acceptText.test(words)||/^(?:同意|可以|好的|就按|批准|yes\b|approve\b|go ahead\b)/iu.test(words);
-  if(affirmative&&(needsPermission(end.text)||danger.test(words)||permissionChange.test(words)))return 'unsafe';
+  // Sensitive wording is allowed as candidate text; the composer never auto-sends it.
   if(shortDecision.test(words)&&(competing.test(end.text)||failure.test(end.text)||denied.test(context.dialogue.findLast(r=>r.role==='user')?.text??'')))return 'unsupported';
   if(affirmative&&cancel.test(context.dialogue.findLast(r=>r.role==='user')?.text??''))return 'stale';
   return null;

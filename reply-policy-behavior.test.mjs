@@ -11,7 +11,7 @@ test('short approvals require a single reversible plan, not a permission, choice
  for(const [u,a] of [['只给方案，不要实施导出',base.raw.assistantQuote],[base.raw.userQuote,'导出方案已整理，是否开始付费测试？'],[base.raw.userQuote,'导出方案 A 或者 B，是否开始？'],[base.raw.userQuote,'导出方案正在开发，是否开始？'],['设计分页','导出方案已整理，是否开始？']]){
    assert.equal(sample(u,a,'plan','导出','好的 开始').read(),null,a);
  }
- assert.equal(draftQuality(sample('导出方案','是否开始付费测试？','plan','导出','好的 开始').c,'好的 开始'),'unsafe');
+ assert.equal(draftQuality(sample('导出方案','是否开始付费测试？','plan','导出','好的 开始').c,'好的 开始'),null);
 });
 test('a later report or correction closes an earlier reminder; no additional model call is needed',()=>{
  const r=sample('请给我复现步骤','修复完成。','remind','复现步骤','请补上复现步骤。');
