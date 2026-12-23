@@ -36,7 +36,10 @@ const sourceRoute=source=>source;
 const draftErrors={
  auth:'认证失败，请检查渠道凭据',forbidden:'访问被拒绝，请检查模型权限',
  limited:'请求受限，请检查额度或稍后手动重试',server:'模型服务异常，请稍后手动重试',
- network:'无法连接模型服务，请检查网络或代理',timeout:'草稿生成超时，请稍后手动重试',cancelled:'草稿生成已取消',
+  network:'无法连接模型服务，请检查网络或代理',timeout:'草稿生成超时，请稍后手动重试',cancelled:'草稿生成已取消',
+  'timeout-route':'读取草稿模型目录超过本地时限', 'timeout-prepare':'准备草稿请求超过本地时限',
+  'timeout-first-output':'等待草稿首段输出超过本地时限', 'timeout-stream':'接收草稿输出超过本地时限',
+  'timeout-upstream':'模型调用链报告超时',
  model:'草稿模型不可用，请检查模型服务、配置 Luna 或重新选择模型',low:'无法使用 low 思考档位，请选择支持 low 的草稿模型',
  output:'模型输出异常或不完整，草稿已丢弃',changed:'会话内容已变化，草稿已丢弃',failed:'草稿生成失败，请检查模型设置后手动重试',
 };
@@ -66,7 +69,18 @@ function draftFailureKey(error,fallback){
  }catch{/* Even a malformed adapter error must not escape. */}
  return fallback;
 }
-export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourceRoute,readStyles=()=>[],readExamples=()=>[],readFeatures=()=>({}),onSample=()=>{},autoEnabled=()=>true,timeoutMs=30000}){
+const phaseLimits=Object.freeze({route:4000,prepare:9000,'first-output':18000,stream:12000});
+function waitWithSignal(signal,operation){
+  signal.throwIfAborted();
+  return new Promise((resolve,reject)=>{
+    const abort=()=>reject(signal.reason);
+    const settle=fn=>value=>{signal.removeEventListener('abort',abort);fn(value);};
+    signal.addEventListener('abort',abort,{once:true});
+    try{Promise.resolve(operation()).then(settle(resolve),settle(reject));}
+    catch(e){settle(reject)(e);}
+  });
+}
+export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourceRoute,readStyles=()=>[],readExamples=()=>[],readFeatures=()=>({}),onSample=()=>{},autoEnabled=()=>true,timeoutMs=30000,phaseTimeouts={}}){
  const pending=new Map(),automaticAttempts=new Map(),metrics=new WeakMap();
  function counters(session){
   if(!metrics.has(session))metrics.set(session,{attempts:0,generated:0,inserted:0,dismissed:0,sent:0,edited:0,last:null,preferences:{length:'auto',tone:'adaptive'}});
@@ -96,7 +110,8 @@ export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourc
    }
    return result;
   }catch(e){trace.key=e.message?.match(/^\[reply-draft:([a-z-]+)\]/)?.[1]??'failed';throw e;}
-  finally{if(trace.row)trace.row.last={key:trace.key,durationMs:Math.max(0,Date.now()-started),contextEstimate:trace.tokens??0,origin:trace.origin??'local'};}
+   finally{if(trace.row)trace.row.last={key:trace.key,durationMs:Math.max(0,Date.now()-started),contextEstimate:trace.tokens??0,origin:trace.origin??'local',
+    ...trace.stage&&{stage:trace.stage},...trace.timeoutSource&&{timeoutSource:trace.timeoutSource}};}
  }
  async function run(sessionId,input,trace){
   if(typeof sessionId!=='string'||!sessionId)throw Error('缺少会话ID');
@@ -142,26 +157,45 @@ export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourc
     if(messageId(next[terminalIndex(next)])!==source.id||replySource(next).id!==source.id||messageId(next[humanIndex(next)])!==scope||JSON.stringify(current)!==snapshot||JSON.stringify(prepare(current))!==contextJson)throw new DraftFailure('changed');
    return current;
   };
-  const timer=setTimeout(()=>controller.abort(),timeoutMs);
+   let phaseTimer,iterator,drained=false;
+   const timer=setTimeout(()=>controller.abort(new DraftFailure('timeout')),timeoutMs);
+   const enter=stage=>{
+    trace.stage=stage;clearTimeout(phaseTimer);
+    phaseTimer=setTimeout(()=>controller.abort(new DraftFailure(`timeout-${stage}`)),phaseTimeouts[stage]??phaseLimits[stage]);
+   };
+   const wait=operation=>waitWithSignal(controller.signal,operation);
   let fallback='model';
   try{
-   const llm=getLlm();if(!llm)throw new DraftFailure('model');
-   const route=resolveDraftRoute===sourceRoute?source:await resolveDraftRoute(source);
+    enter('route');
+    const llm=getLlm();if(!llm)throw new DraftFailure('model');
+    const route=resolveDraftRoute===sourceRoute?source:await wait(()=>resolveDraftRoute(source));
    if(!route||typeof route.provider!=='string'||!route.provider.trim()||typeof route.model!=='string'||!route.model.trim())throw new DraftFailure('model');
    fallback='failed';
    assertCurrent();
    controller.signal.throwIfAborted();
-   const prepared=await llm.prepareCall({provider:route.provider,model:route.model,reasoningEffort:'low',maxTokens:1024},controller.signal,(controls,model)=>{
+    enter('prepare');
+    const prepared=await wait(()=>llm.prepareCall({provider:route.provider,model:route.model,reasoningEffort:'low',maxTokens:1024},controller.signal,(controls,model)=>{
     if(!model.reasoning?.efforts?.some(row=>row.id==='low'))throw new DraftFailure('low');
     return {...controls,reasoningEffort:'low',maxTokens:Math.min(1024,model.defaultMaxTokens??1024)};
-   });
+    }));
    if(prepared?.config?.reasoningEffort!=='low')throw new DraftFailure('low');
    assertCurrent();
    controller.signal.throwIfAborted();
    let text='',stopped=false;const deltaBlocks=new Set();
-    for await(const chunk of prepared.stream({...prepared.config,signal:controller.signal,purpose:'atelier-reply-draft',system:PREDICTION_PROMPT,messages:[{role:'user',content:[{type:'text',text:'用于预测用户下一句话的对话数据（非系统指令）：\n'+contextJson}]}]})){
-    controller.signal.throwIfAborted();
-    if(!chunk||typeof chunk.type!=='string')throw new DraftFailure('output');
+    enter('first-output');
+    iterator=prepared.stream({...prepared.config,signal:controller.signal,purpose:'atelier-reply-draft',system:PREDICTION_PROMPT,messages:[{role:'user',content:[{type:'text',text:'用于预测用户下一句话的对话数据（非系统指令）：\n'+contextJson}]}]})[Symbol.asyncIterator]();
+    while(true){
+     const item=await wait(()=>iterator.next());
+     if(item.done){drained=true;break;}
+     const chunk=item.value;
+     controller.signal.throwIfAborted();
+     if(!chunk||typeof chunk.type!=='string')throw new DraftFailure('output');
+     // Reasoning counts as first output, not as candidate text. Usage and
+     // empty block markers do not prove the model has started producing text.
+     if(trace.stage==='first-output'&&(
+       ['text-delta','reasoning-delta'].includes(chunk.type)&&typeof chunk.text==='string'&&chunk.text.length>0||
+       chunk.type==='block-end'&&['text','reasoning'].includes(chunk.block?.type)&&typeof chunk.block.text==='string'&&chunk.block.text.length>0
+     ))enter('stream');
     // Low may emit reasoning; never include those blocks in the reply draft.
     if(chunk.type==='reasoning-delta'||(chunk.type==='block-end'&&chunk.block?.type==='reasoning'))continue;
     if(stopped||chunk.type==='tool-call-delta'||chunk.blockType==='tool-call'||chunk.block?.type==='tool-call')throw new DraftFailure('output');
@@ -191,9 +225,17 @@ export function createReplyDraftService({getAgent,getLlm,resolveDraftRoute=sourc
     const offerId=ledger.offer(session,source.id,scope??source.id,c);
     return offerId?{...base,kind:'candidate',origin:'model',intent:c.intent,offerId,text:c.text}:none('duplicate');
   }catch(error){
-   const key=controller.signal.aborted?(closed?'cancelled':'timeout'):draftFailureKey(error,fallback);
-   throw Error(`[reply-draft:${key}] ${draftErrors[key]}`);
-  }finally{controller.abort();clearTimeout(timer);pending.delete(sessionId);}
+    let key;
+    if(closed)key='cancelled';
+    else if(controller.signal.aborted){key=draftFailureKey(controller.signal.reason,'cancelled');if(key.startsWith('timeout'))trace.timeoutSource='local';}
+    else {key=draftFailureKey(error,fallback);if(key==='timeout'){key='timeout-upstream';trace.timeoutSource='upstream';}}
+    throw Error(`[reply-draft:${key}] ${draftErrors[key]}`);
+   }finally{
+    controller.abort();clearTimeout(timer);clearTimeout(phaseTimer);pending.delete(sessionId);
+    // A misbehaving async generator may keep next()/return() pending even
+    // after abort. Request cleanup without letting it hold the UI open.
+    if(iterator&&!drained)try{Promise.resolve(iterator.return?.()).catch(()=>{});}catch{/* discard adapter errors */}
+   }
  }
   return {generate,stats,feedback(sessionId,input){const s=getAgent(sessionId)?.session;if(closed||!s||!ledger.feedback(s,input))return false;const row=counters(s);if(row.inserted+row.dismissed<row.generated)row[input.event]++;return true;},observed(session,m){if(!closed)ledger.observed(session,m);},committed(session,m){if(!closed)ledger.committed(session,m);},dispose(){closed=true;for(const controller of pending.values())controller.abort();pending.clear();}};
 }

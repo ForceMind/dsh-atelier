@@ -4,6 +4,8 @@ All notable public-release changes are documented here. Versions follow Semantic
 
 ## [Unreleased] — standalone workbench
 
+- dev.14: omit the stock model-name opener in the generic identity preset. Preserve custom personas and the original preset. Reduce the normal reply-context budget and distinguish local request-phase deadlines from timeouts reported by the model call chain.
+
 - dev.12: candidates may now express approvals, tests, observations and execution choices without being treated as execution. Only technical leaks, role/format errors, duplicates and stale sources remain blocked.
 
 - dev.11: unify automatic and manual user-message prediction. Add bounded task context, session tone and length, session-only usage counters, separately opt-in short examples and a 100-dialogue synthetic replay suite.

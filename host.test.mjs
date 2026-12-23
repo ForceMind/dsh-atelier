@@ -43,11 +43,13 @@ function harness({optIn=false}={}) {
       domains.set(spec.name, domain); return domain;
     },
   };
-  const base = new Map([['harness:identity', { name: 'harness:identity', order: 100, text: 'base identity' }]]);
+  const base = new Map([['harness:identity', { name: 'harness:identity', order: 100, text: 'base identity' }],
+    ['deployment:persona-prefix',{name:'deployment:persona-prefix',order:101,text:'You are a coding agent powered by the {{model}} model.'}],
+    ['tool:fixture',{name:'tool:fixture',order:102,text:'Keep tool rules.'}]]);
   const agents = new Map(['alpha', 'beta'].map(id => {
-    const sections = new Map(), contexts = new Map(), agentCtx = effects();
+    const sections = new Map(), contexts = new Map(), agentCtx = effects(),listeners=new Set();
     const prompt = {
-      sections, contexts, failure: null,
+      sections, contexts, failure: null, persona:id==='beta'?'You are a coding agent powered by the {{model}} model. You help the user customize DeepSeek Harness itself.':null,
       getSectionOrder: () => 100,
       getContextOrder: () => 200,
       context(context) { contexts.set(context.name,context); return ()=>contexts.delete(context.name); },
@@ -59,11 +61,14 @@ function harness({optIn=false}={}) {
       },
       async assemble(context) {
         assert.equal(context.scope, agent);
-        return { sections: [...new Map([...base, ...sections]).values()].sort((a,b)=>a.order-b.order)
-          .map(row => ({name:row.name,text:typeof row.text==='function'?row.text(context):row.text})), contexts:[...contexts.values()], tools: [] };
+        const value={sections:[...new Map([...base, ...sections]).values()].sort((a,b)=>a.order-b.order)
+          .map(row=>({...row,text:row.name==='deployment:persona-prefix'&&this.persona!==null?this.persona:typeof row.text==='function'?row.text(context):row.text})),contexts:[...contexts.values()]};
+        const next=[...listeners].reduceRight((down,fn)=>()=>fn(value,context,down),async()=>value);
+        return {...await next(),tools:[]};
       },
     };
     const agent = {id, session:{id}, ctx:agentCtx, prompt};
+    agentCtx.on=(name,fn)=>{assert.equal(name,'system-prompt/assemble');listeners.add(fn);return()=>listeners.delete(fn);};
     agentCtx.get = name => name === 'systemPrompt' ? prompt : undefined;
     return [id, agent];
   }));
@@ -373,7 +378,9 @@ test('global identity reduction applies across sessions and can be disabled',asy
   for(const id of ['alpha','beta']) {
     const result=await h.operate({action:'diagnose'},id);
     assert.equal(result.registration.clientHintsNeutralized,true);
-    assert.deepEqual(result.remainingSystemLabels,[]);assert.deepEqual(result.remainingContextLabels,[]);
+    // The Cordis customization guidance is not a model label.
+    assert.deepEqual(result.remainingSystemLabels,id==='beta'?['deployment:persona-prefix']:[]);
+    assert.deepEqual(result.remainingContextLabels,[]);
     assert.equal(h.agents.get(id).prompt.contexts.size,2);
   }
   await save(h,{identityText:'Universal assistant',hideClientIdentity:false});
@@ -390,12 +397,22 @@ test('prompt library original restores built-in registry and generic can be reap
   const keys=['identityEnabled','identityText','extraPrompt','hideClientIdentity'];
   await save(h,Object.fromEntries(keys.map(key=>[key,original[key]])));
   for(const id of ['alpha','beta']) {
-    assert.equal((await h.operate({action:'diagnose'},id)).identity,'base identity');
+    const report=await h.operate({action:'diagnose'},id);
+    assert.equal(report.identity,'base identity');assert.equal(report.personaHasModelTemplate,true);
     assert.equal(h.agents.get(id).prompt.contexts.size,0);
     assert.equal((await h.operate({action:'settings'},id)).selectedPrompt,'dsh-original');
   }
   const generic=initial.promptLibrary.find(row=>row.id==='coding-assistant');
   await save(h,Object.fromEntries(keys.map(key=>[key,generic[key]])));
+  for(const id of ['alpha','beta']){
+    const report=await h.operate({action:'diagnose'},id);
+    assert.equal(report.identity,'You are a helpful AI coding assistant.');
+    assert.equal(report.personaHasModelTemplate,false);assert.equal(report.registration.modelPersonaSuppressed,true);
+    assert.equal(report.sections.find(s=>s.name==='deployment:persona-prefix').chars,id==='alpha'?0:'You help the user customize DeepSeek Harness itself.'.length);
+    assert.ok(report.sections.some(s=>s.name==='tool:fixture'&&s.chars>0));
+  }
+  h.agents.get('alpha').prompt.persona='Custom persona for {{model}}.';
+  assert.equal((await h.operate({action:'diagnose'},'alpha')).personaHasModelTemplate,true);
   for(const id of ['alpha','beta'])assert.equal((await h.operate({action:'diagnose'},id)).identity,generic.identityText);
   const custom={id:'user-test',name:'我的提示词',description:'',identityEnabled:true,identityText:'Mine',extraPrompt:'Detail',hideClientIdentity:false};
   await save(h,{promptLibrary:[custom],...Object.fromEntries(keys.map(key=>[key,custom[key]]))});

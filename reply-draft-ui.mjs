@@ -8,7 +8,7 @@ const replyNoneReasons={
  'no-context':['可用上下文不足','Not enough context'],abstained:['模型未建议回复','No suggestion from the model'],
  invalid:['建议格式不符合要求','Invalid suggestion format'],filtered:['未通过建议检查','Suggestion filtered out'],
  duplicate:['已略过重复建议','Duplicate suggestion skipped'],disabled:['自动生成已关闭','Automatic suggestions are off'],
-  unsafe:['候选包含敏感决定，由你决定是否发送','Candidate contains a sensitive decision; you decide whether to send'],stale:['已被更新的决定取代','Superseded by a newer decision'],
+  unsafe:['候选未通过检查','Suggestion did not pass validation'],stale:['已被更新的决定取代','Superseded by a newer decision'],
  unsupported:['建议缺少依据','Not enough evidence for a suggestion'],'in-progress':['任务正在执行，无需催促','Work is already in progress'],
 };
 const replyFailureMessages={
@@ -17,13 +17,19 @@ const replyFailureMessages={
  limited:['请求受限，请检查额度或稍后手动重试','Rate limited. Check quota or retry manually later.'],
  server:['模型服务异常，请稍后手动重试','Provider error. Retry manually later.'],
  network:['无法连接模型服务，请检查网络或代理','Cannot reach the provider. Check the network or proxy.'],
- timeout:['草稿生成超时，请稍后手动重试','Draft timed out. Retry manually later.'],cancelled:['草稿生成已取消','Draft generation cancelled.'],
+  timeout:['草稿生成超时，请稍后手动重试','Draft timed out. Retry manually later.'],cancelled:['草稿生成已取消','Draft generation cancelled.'],
+  'timeout-route':['读取草稿模型目录超过本地时限','Draft model lookup exceeded the local deadline'],
+  'timeout-prepare':['准备草稿请求超过本地时限','Draft preparation exceeded the local deadline'],
+  'timeout-first-output':['等待草稿首段输出超过本地时限','Waiting for first output exceeded the local deadline'],
+  'timeout-stream':['接收草稿输出超过本地时限','Streaming exceeded the local deadline'],
+  'timeout-upstream':['模型调用链报告超时','The model call reported a timeout'],
  model:['草稿模型不可用，请检查渠道或重新选择模型','Draft model unavailable. Check the provider or choose another model.'],
  low:['请改用支持 low 思考档位的草稿模型','Choose a draft model that supports low reasoning effort.'],
  output:['模型输出异常或不完整，草稿已丢弃','Invalid or incomplete model output. Draft discarded.'],
  changed:['会话内容已变化，草稿已丢弃','Conversation changed. Draft discarded.'],
  failed:['草稿生成失败，请检查模型设置后手动重试','Generation failed. Check model settings and retry manually.'],
 };
+const replyStages={route:['模型目录','Model lookup'],prepare:['请求准备','Preparation'],'first-output':['等待首段','First output'],stream:['接收输出','Streaming']};
 export function replyDraftFailureKey(error){
  const message=typeof error==='string'?error:error?.message;
  if(typeof message!=='string')return 'failed';
@@ -183,10 +189,12 @@ export async function requestReplyStats(call,sessionId,patch={}){
   stats[key]=value[key];
  }
  if(value.last){
-  const {durationMs,contextEstimate,origin,key}=value.last;
+   const {durationMs,contextEstimate,origin,key,stage,timeoutSource}=value.last;
   const positive=x=>Number.isFinite(x)&&x>=0?Math.round(x):null;
   const safeKey=typeof key==='string'&&(Object.hasOwn(replyNoneReasons,key)||Object.hasOwn(replyFailureMessages,key)||['candidate','visibility','none','already-attempted'].includes(key));
-  stats.last={durationMs:positive(durationMs),contextEstimate:positive(contextEstimate),origin:['local','model'].includes(origin)?origin:null,key:safeKey?key:'none'};
+   stats.last={durationMs:positive(durationMs),contextEstimate:positive(contextEstimate),origin:['local','model'].includes(origin)?origin:null,key:safeKey?key:'none'};
+   if(typeof stage==='string'&&Object.hasOwn(replyStages,stage))stats.last.stage=stage;
+   if(['local','upstream'].includes(timeoutSource))stats.last.timeoutSource=timeoutSource;
  }
  return stats;
 }
@@ -207,13 +215,14 @@ export function installReplyDraft(ctx,React,call){
   const prefs=stats?.preferences,last=stats?.last;
   const select=(key,title,choices)=>h('label',{className:'atelier-reply-model-label'},title,h('select',{disabled:pending,value:prefs[key],onChange:e=>void perform({preferences:{...prefs,[key]:e.target.value}})},choices.map(([id,caption])=>h('option',{key:id,value:id},caption))));
   const outcome=last&&(Object.hasOwn(replyFailureMessages,last.key)?t(...replyFailureMessages[last.key]):Object.hasOwn(replyNoneReasons,last.key)?t(...replyNoneReasons[last.key]):['candidate','visibility'].includes(last.key)?t('已生成','Generated'):t('未提供候选','No suggestion'));
-  const origin=last?.origin==='local'?t('本地','Local'):last?.origin==='model'?t('模型','Model'):'—';
+   const origin=last?.origin==='local'?t('本地','Local'):last?.origin==='model'?t('模型请求流程','Model call path'):'—';
+   const phase=last?.timeoutSource&&last.stage?t(...replyStages[last.stage]):null;
   return h('fieldset',{className:'atelier-reply-style'},h('legend',null,t('本会话 · 即时生效','This session · applies immediately')),
    prefs&&select('length',t('建议长度','Length'),[['auto',t('自动','Auto')],['short',t('简短','Short')],['normal',t('标准','Normal')]]),
    prefs&&select('tone',t('表达方式','Tone'),[['adaptive',t('跟随我的习惯','Adaptive')],['direct',t('直接','Direct')]]),
     stats&&h('details',null,h('summary',null,t('生成统计','Suggestion statistics')),
      h('small',null,t('仅本会话内存统计，重载可能重置。','Session memory only. Reloading may reset these counts.')),
-    h('p',null,last?[origin,outcome,last.durationMs===null?'—':last.durationMs+' ms',last.contextEstimate===null?'—':'≈ '+last.contextEstimate+' tokens'].join(' · '):t('暂无记录','No attempts yet')),
+     h('p',null,last?[origin,outcome,phase,last.durationMs===null?'—':last.durationMs+' ms',last.contextEstimate===null?'—':'≈ '+last.contextEstimate+' tokens'].filter(Boolean).join(' · '):t('暂无记录','No attempts yet')),
      h('div',null,[[t('尝试','Attempts'),'attempts'],[t('生成','Generated'),'generated'],[t('填入','Inserted'),'inserted'],[t('忽略','Dismissed'),'dismissed'],[t('原样发送','Sent unchanged'),'sent'],[t('修改后发送','Sent edited'),'edited']].map(([caption,k])=>`${caption} ${stats[k]}`).join(' · ')),
     h('button',{type:'button',disabled:pending,onClick:()=>void perform()},t('刷新','Refresh')),
     h('button',{type:'button',disabled:pending,onClick:()=>reset?void perform({reset:true}):confirmReset(true)},reset?t('确认清零','Confirm reset'):t('清零统计','Reset counts')),
@@ -343,7 +352,9 @@ export function installReplyDraft(ctx,React,call){
      const help=t('独立low请求，默认推荐Luna，可能收费；Tab采纳，输入时隐藏，删空恢复，不自动发送。','Separate low request, preferring Luna; may incur charges. Tab accepts; typing hides; clearing restores; never sends.');
    const choice=form?JSON.stringify([form.provider,form.model]):'[]';
    const routeChanged=!!form&&(form.provider!==(options?.provider??'')||form.model!==(options?.model??''));
-   const status=replyDraftStatus(last,state,t)||(!busy&&options?.auto&&ready?t(`关闭面板后空闲 ${options.delaySeconds} 秒尝试生成。`,`Close this panel and wait ${options.delaySeconds}s while idle.`):'');
+    const status=replyDraftStatus(last,state,t)||(!busy&&options?.auto&&ready?t(`关闭面板后空闲 ${options.delaySeconds} 秒尝试生成。`,`Close this panel and wait ${options.delaySeconds}s while idle.`):'');
+    const timedOut=last?.sessionId===state.sessionId&&last?.sourceMessageId===state.sourceMessageId&&/^timeout(?:-|$)/u.test(last?.key??'');
+    const toolbarMessage=timedOut&&!busy&&message?t('草稿生成超时','Draft timed out'):message||optionsError;
    const blocked=sourceMessageId&&!ready?(!replyDraftSessionReady(session)?t('等待会话空闲。','Waiting for the session to become idle.'):!state.editable?t('等待输入框可编辑。','Waiting for an editable composer.'):t('请清空输入、附件和队列，并结束输入法组合。','Clear the draft, attachments and queue and finish composing.')):'';
    return h('span',{ref:anchor,className:'atelier-reply-draft'},
     h('style',null,replySuggestionStyles()),
@@ -358,7 +369,7 @@ export function installReplyDraft(ctx,React,call){
       h('footer',null,h('button',{type:'button',disabled:busy||saving||routeChanged||!replyDraftReady(state),onClick:()=>{if(routeChanged)return;setSettingsOpen(false);generate(false);},'data-atelier-reply-draft-button':''},t('立即生成','Generate now')),h('button',{type:'submit',disabled:saving||!Number.isInteger(form.delaySeconds)||form.delaySeconds<0||form.delaySeconds>60},saving?t('保存中…','Saving…'):t('保存','Save')))):h('small',null,optionsError||t('读取设置…','Loading settings…')),
      h(SessionSuggestions,{key:'stats:'+props.sessionId,sessionId:props.sessionId,t,onChanged:()=>{epoch.current++;drop();}}),
      h(ReplyStylePreferences,{key:'style:'+props.sessionId,t,onChanged:()=>{epoch.current++;drop();}})),
-    h('span',{role:'status',className:'atelier-reply-error',title:optionsError||message},optionsError||message));
+     h('span',{role:'status',className:'atelier-reply-error',title:message||optionsError},toolbarMessage));
   }
   const cleanups=[ctx.slots.inject('conversation.input.left',()=>ctx.slots.register({name:'conversation.input.left',id:'atelier-reply-draft',order:40},ReplyDraft)),ctx.slots.inject('conversation.input.overlay',()=>ctx.slots.register({name:'conversation.input.overlay',id:'atelier-reply-candidate',order:40},Candidate))];return()=>{for(const dispose of cleanups)dispose();views.clear();};
 }

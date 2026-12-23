@@ -28,14 +28,14 @@ test('example deletion sends only an identifier and disabled samples never retur
 });
 test('message-only RPC errors and abstentions render distinct, localized, allowlisted statuses',async()=>{
  const {state}=fixture(),cn=new Set(),en=new Set();
- for(const key of ['auth','forbidden','limited','server','timeout','cancelled','network','low','model','output','failed','changed','unsafe','stale','in-progress','unsupported']){
+  for(const key of ['auth','forbidden','limited','server','timeout','timeout-route','timeout-prepare','timeout-first-output','timeout-stream','timeout-upstream','cancelled','network','low','model','output','failed','changed','unsafe','stale','in-progress','unsupported']){
   if(['unsafe','stale','in-progress','unsupported'].includes(key)){
    const result=await generateReplyDraft({read:()=>state,call:async()=>({kind:'none',reason:key,sourceMessageId:'a1',sent:false,reasoningEffort:'low'})});
    assert.equal(result.reason,key);
   }else assert.equal(replyDraftFailureKey({message:`RPC: [reply-draft:${key}] sk-PRIVATE`}),key);
   const last={...state,key};cn.add(replyDraftStatus(last,state,zh=>zh));en.add(replyDraftStatus(last,state,(_,english)=>english));
  }
- assert.equal(cn.size,16);assert.equal(en.size,16);
+  assert.equal(cn.size,21);assert.equal(en.size,21);
  assert.equal(replyDraftFailureKey(Error('[reply-draft:constructor] sk-PRIVATE')),'failed');
  assert.equal(replyDraftFailureKey('already-attempted'),'already-attempted');
 });

@@ -6,7 +6,7 @@ test('draft only requests low with bounded plain assistant text and no tools or 
 test('unsupported low, tool calls and incomplete output fail closed',async()=>{await assert.rejects(fixture({low:false}).service.generate('s'),/low/);for(const chunks of[[{type:'tool-call-delta'}],[{type:'text-delta',text:'partial'}],[{type:'finish',reason:{kind:'max-tokens'}}]])await assert.rejects(fixture({chunks}).service.generate('s'));});
 test('draft failures redact adapter and dialogue data, including terminal failures, without retries',async()=>{
  const secret='Bearer sk-PRIVATE 请选择下一步？ [reply-draft:auth]';
- for(const [failure,key] of [[{status:401},'auth'],[{response:{status:403}},'forbidden'],[{statusCode:429},'limited'],[{status:503},'server'],[{status:404},'model'],[{cause:{code:'ECONNRESET'}},'network'],[{name:'TimeoutError'},'timeout'],[{code:'UNSUPPORTED_REASONING_EFFORT'},'low'],[{},'failed']]){
+  for(const [failure,key] of [[{status:401},'auth'],[{response:{status:403}},'forbidden'],[{statusCode:429},'limited'],[{status:503},'server'],[{status:404},'model'],[{cause:{code:'ECONNRESET'}},'network'],[{name:'TimeoutError'},'timeout-upstream'],[{status:408},'timeout-upstream'],[{code:'UNSUPPORTED_REASONING_EFFORT'},'low'],[{},'failed']]){
   for(const terminal of [false,true]){
    let calls=0,streams=0;const {agent}=fixture();
    const service=createReplyDraftService({getAgent:()=>agent,getLlm:()=>({prepareCall:async config=>{
@@ -19,7 +19,11 @@ test('draft failures redact adapter and dialogue data, including terminal failur
     assert.doesNotMatch(error.stack,/PRIVATE|Bearer|下一步/);assert.equal(error.cause,undefined);return true;
    });
    await assert.rejects(service.generate('s',{automatic:true}),/already-attempted/);
-   assert.equal(calls,1);assert.equal(streams,Number(terminal));
+    assert.equal(calls,1);assert.equal(streams,Number(terminal));
+    if(key==='timeout-upstream'){
+     const {stage,timeoutSource}=service.stats('s').last;
+     assert.equal(stage,terminal?'stream':'prepare');assert.equal(timeoutSource,'upstream');
+    }
   }
  }
 });
@@ -32,6 +36,26 @@ test('timeouts, cancellation and malformed output use safe, distinct failures',a
  }
 });
 test('busy or changed conversation cannot supply a draft',async()=>{const f=fixture();f.agent.status='running';await assert.rejects(f.service.generate('s'),/空闲/);assert.equal(f.calls(),0);await assert.rejects(fixture({change:true}).service.generate('s'),/变化/);assert.throws(()=>replySource([{role:'user'}]));});
+test('phase deadlines release the request even if the adapter ignores cancellation',async()=>{
+  for(const stage of ['route','prepare','first-output','stream']){
+    const {agent}=fixture();let release,closed=0,calls=0,signal;
+    const hold=()=>new Promise(resolve=>{release=resolve;});
+    const service=createReplyDraftService({getAgent:()=>agent,phaseTimeouts:{[stage]:5},
+      resolveDraftRoute:stage==='route'?hold:()=>({provider:'p',model:'m'}),
+      getLlm:()=>({prepareCall:(config,s)=>{calls++;signal=s;return stage==='prepare'?hold():{config,stream(){
+        let cursor=0;
+        return {[Symbol.asyncIterator](){return this;},next(){
+          if(!cursor++)return {value:stage==='stream'?{type:'reasoning-delta',text:'hidden'}:{type:'usage'},done:false};
+          return hold();
+        },return(){closed++;return Promise.reject(Error('PRIVATE'));}};
+      }}}})});
+    await assert.rejects(service.generate('s',{automatic:true}),error=>error.message.startsWith(`[reply-draft:timeout-${stage}]`));
+    const stats=service.stats('s');assert.equal(stats.last.stage,stage);assert.equal(stats.last.timeoutSource,'local');assert.equal(stats.generated,0);
+    assert.equal(calls,Number(stage!=='route'));assert.equal(closed,Number(stage==='first-output'||stage==='stream'));
+    if(signal)assert.equal(signal.aborted,true);
+    release({done:true});await assert.rejects(service.generate('s',{automatic:true}),/already-attempted/);
+  }
+});
 test('only one independent request per session is admitted',async()=>{let release;const f=fixture();const original=f.agent.session.deriveMessages;const llm={prepareCall:async c=>{await new Promise(resolve=>{release=resolve;});return{config:c,stream:async function*(){yield{type:'text-delta',text:'draft'};yield{type:'finish',reason:{kind:'stop'}};}};}};const service=createReplyDraftService({getAgent:()=>f.agent,getLlm:()=>llm});const first=service.generate('s');await assert.rejects(service.generate('s'),/正在/);release();await first;assert.equal(f.agent.session.deriveMessages,original);});
 
 test('automatic attempts deduplicate successes but manual retries remain allowed',async()=>{

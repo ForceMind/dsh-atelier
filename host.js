@@ -91,7 +91,7 @@ export async function apply(ctx, config) {
       const prompt = agent.ctx.get('systemPrompt');
       if (!prompt) { promptWarnings.set(agent.id, ['systemPrompt service unavailable']); return; }
       const warnings = [];
-      const state = {identityRegistered:false,extraRegistered:false,clientHintsNeutralized:false};
+      const state = {identityRegistered:false,extraRegistered:false,clientHintsNeutralized:false,modelPersonaSuppressed:false};
       if (settings.hideClientIdentity) {
         try {
           for (const hint of NEUTRAL_CLIENT_HINTS) {
@@ -105,6 +105,20 @@ export async function apply(ctx, config) {
         if (settings.identityEnabled) {
           yield prompt.section({name:'harness:identity',order:prompt.getSectionOrder('HARNESS_IDENTITY'),text:()=>settings.identityText,interpolate:false});
           state.identityRegistered = true;
+          if(selectedPrompt(settings)==='coding-assistant'){
+            // Only rewrite the stock, user-configurable persona opener. Custom
+            // personas and all guidance outside that opener remain intact.
+            yield agent.ctx.on('system-prompt/assemble',async (_input,context,next)=>{
+              const result=await next();
+              if(context.scope!==agent)return result;
+              return {...result,sections:result.sections.map(section=>{
+                if(section.name!=='deployment:persona-prefix'||section.complete||section.retire||section.interpolate===false)return section;
+                const match=section.text.trim().match(/^You are a coding agent powered by the \{\{model\}\} model\.(?:\s+(You help the user customize DeepSeek Harness itself\.))?$/u);
+                return match?{...section,text:match[1]??''}:section;
+              })};
+            });
+            state.modelPersonaSuppressed=true;
+          }
         }
       } catch(error) { warnings.push(`身份段：${error.message}`); }
       try {
@@ -390,9 +404,10 @@ export async function apply(ctx, config) {
         const identity = assembly.sections.find(section=>section.name==='harness:identity');
         const extra = assembly.sections.find(section=>section.name==='atelier:instructions');
         const client = ctx.clientModules.graph().entries.find(entry=>entry.id==='dsh-atelier-plugin')??null;
-        return {build:'atelier-1.8.0-dev.13',sessionId,registration:promptState.get(sessionId)??null,
+        return {build:'atelier-1.8.0-dev.14',sessionId,registration:promptState.get(sessionId)??null,
           sections:assembly.sections.map(section=>({name:section.name,chars:section.text.length})),
           identity:identity?.text??null,identityMatches:!settings.identityEnabled||identity?.text===settings.identityText,
+          personaHasModelTemplate:/\{\{model\}\}/u.test(assembly.sections.find(section=>section.name==='deployment:persona-prefix')?.text??''),
           extraMatches:extra?.text===settings.extraPrompt,toolCount:assembly.tools.length,
           scope:'profile',clientIdentityReduced:settings.hideClientIdentity,
           remainingSystemLabels:assembly.sections.filter(section=>/deepseek\s+harness|\bDSH\b/i.test(section.text)).map(section=>section.name),
@@ -431,7 +446,7 @@ export async function apply(ctx, config) {
         const state = promptState.get(sessionId);
         const graphEntry = ctx.clientModules.graph().entries.find(entry=>entry.id==='dsh-atelier-plugin');
         const conversationRows=recentRequests.filter(r=>r.purpose==null||r.purpose==='conversation');
-        return {build:'atelier-1.8.0-dev.13',stats,cost:costOf(stats),cache:cacheWindow(conversationRows),live,last:last ? summarize(last) : null,lastCompleted:lastCompleted?summarize(lastCompleted):null,speed:speedRecord?{...outputThroughput(speedRecord),requestId:speedRecord.id,provider:speedRecord.provider,model:speedRecord.model,endedAt:speedRecord.endedAt,scope:'latest-completed-conversation-request'}:null,thought:thoughtRecord?summarize(thoughtRecord):null,storageError,revision,
+        return {build:'atelier-1.8.0-dev.14',stats,cost:costOf(stats),cache:cacheWindow(conversationRows),live,last:last ? summarize(last) : null,lastCompleted:lastCompleted?summarize(lastCompleted):null,speed:speedRecord?{...outputThroughput(speedRecord),requestId:speedRecord.id,provider:speedRecord.provider,model:speedRecord.model,endedAt:speedRecord.endedAt,scope:'latest-completed-conversation-request'}:null,thought:thoughtRecord?summarize(thoughtRecord):null,storageError,revision,
           prompt:{...state,warnings:promptWarnings.get(sessionId)??[]},
           client:graphEntry??null,
           display:{phrases:settings.phrases,rotationSeconds:settings.rotationSeconds,captureEnabled:settings.captureEnabled,chatDynamicLabels:settings.chatDynamicLabels,replyDraftAuto:settings.replyDraftAuto,replyDraftDelaySeconds:settings.replyDraftDelaySeconds}};

@@ -47,5 +47,16 @@ test('budget uses serialized text, keeps latest negation intact and never rewire
  const clipped=replyContext([msg('assistant','开头'.repeat(2200)+'不要执行','old'),msg('user','继续','u'),msg('assistant',end,'a')]);
  assert.equal(predictionContext(clipped,{automatic:true}),null);
  const unsafe=replyContext([msg('user','模型'.repeat(1750)+'只改菜单，不要发布','u0'),msg('assistant','好的','a0'),msg('user','继续','u'),msg('assistant','历史'.repeat(2700),'a')]);
- assert.equal(predictionContext(unsafe,{automatic:true}),null);
+  assert.equal(predictionContext(unsafe,{automatic:true}),null);
+});
+
+test('optional history cannot raise the default tier; required user text can',()=>{
+  const old=Array.from({length:4},(_,i)=>[msg('user',`讨论选项 ${i}`,`old-u${i}`),msg('assistant','背景资料。'.repeat(550),`old-a${i}`)]).flat();
+  for(const [request,budget] of [['解释差异，不要执行',3000],['详情'.repeat(1750)+'，不要执行',4000]]){
+    const p=predictionContext(replyContext([...old,msg('user',request,'new-u'),msg('assistant','有两个选项。','new-a')]),{automatic:true});
+    assert.ok(p);assert.equal(p.dialogue.at(-2).text,request);
+    const tokens=estimatePredictionTokens(JSON.stringify(p));
+    assert.ok(tokens<=budget);if(budget>3000)assert.ok(tokens>3000);
+    assert.ok(p.earlierHistoryOmitted);
+  }
 });

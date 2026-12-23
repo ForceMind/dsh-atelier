@@ -206,24 +206,28 @@ export function predictionContext(context,{automatic=false,examples=[],preferenc
       earlierHistoryOmitted:context.earlierHistoryOmitted||rows.length!==dialogue.length,
       textChars:rows.reduce((n,row)=>n+row.text.length,0)};
   };
-  const fits=()=>estimatePredictionTokens(JSON.stringify(project()))<=REPLY_CONTEXT_POLICY.maxPredictionTokens;
-  // Agreements and the latest decision chain are more important than examples.
-  for(const pair of index.handoffs)if(pair.reply===user?.id)selected.add(pair.proposal);
-  while(style.examples.length&&!fits())style.examples.pop();
-  if(!fits())return null;
+  const size=()=>estimatePredictionTokens(JSON.stringify(project()));
+  // Required evidence determines the tier. Optional history never raises it.
+  for(const id of [...index.constraints,...index.handoffs.filter(pair=>pair.reply===user?.id).map(pair=>pair.proposal)]){
+    if(!dialogue.some(row=>row.id===id&&!row.truncated))return null;
+    selected.add(id);
+  }
+  const savedExamples=style.examples.splice(0),required=size();
+  const budget=[3000,4000,6000,REPLY_CONTEXT_POLICY.maxPredictionTokens].find(limit=>required<=limit);
+  if(!budget)return null;
+  const fits=()=>size()<=budget;
   const add=row=>{
     if(!row||row.truncated||selected.has(row.id))return;
     selected.add(row.id);if(!fits())selected.delete(row.id);
   };
   const recent=[...dialogue].reverse();
-  for(const row of recent)if(index.constraints.includes(row.id)||row.id===index.request)add(row);
-  // Never resurrect an older affirmative goal while omitting a new restriction.
-  if(index.constraints.some(id=>!selected.has(id)))return null;
+  add(dialogue.find(row=>row.id===index.request));
   for(const row of context.goals){
     if(context.agreements.some(a=>a.id===row.id&&a.text===row.text))continue;
     goals.push(row);if(!fits())goals.pop();
   }
   for(const row of recent)add(row);
+  for(const example of savedExamples){style.examples.push(example);if(!fits())style.examples.pop();}
   return structuredClone(project());
 }
 
