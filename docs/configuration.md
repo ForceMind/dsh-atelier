@@ -1,6 +1,6 @@
 # Configuration and data reference
 
-## Scope and defaults (planned 1.7.0; DSH >= 0.2.1-rc.5 <0.3.0)
+## Scope and defaults
 
 All settings are one profile-global record; logs are addressed by session ID. Persisted settings use optimistic `revision` checking and a serialized save queue. A stale save fails; reload before retrying. Existing stores are merged with new defaults, not silently reset. **Automatic reply generation defaults to ON/5 seconds, not opt-in**, including when an older record has no reply settings yet. It can send bounded recent dialogue to the configured model and incur API fees. Body capture is a separate setting and remains opt-in/OFF.
 
@@ -40,11 +40,11 @@ Configured pi-ai provider cards show their model list and bulk context/output co
 
 The default empty provider/model pair means **dedicated Luna recommendation**, not inheritance from the conversation. `reply-models` lists registered routes; no available Luna requires an explicit choice, not a guessed model or silent source fallback. Generation explicitly requires `low` capability and uses low reasoning, not off; normal conversation selection is unchanged.
 
-Eligible automatic generation runs only for the visible, idle conversation with an empty plain composer and a final assistant text source. It sends up to 6 recent user turns/12 user-assistant text rows/24,000 text characters, scanning at most 200 source messages. The final assistant text is capped at 16,000 characters, earlier rows at 4,000; truncation is marked. System/developer, reasoning, tool-result, model-selection-notice and non-text attachment data are excluded. Ordinary dialogue can itself contain private code or personal data; this is not an extra redaction pass.
+Eligible automatic generation runs only for the visible, idle conversation with an empty plain composer and a final assistant text source. In dev.14 it selects whole rows from up to 6 recent user turns / 12 text rows. The serialized data budget normally starts at 3,000 estimated tokens and rises only for required context, up to 8,000. System/developer, reasoning, tool-result, model-selection-notice and non-text attachment data are excluded. Ordinary dialogue can itself contain private code or personal data; this is not an extra redaction pass. See [reply-candidate details](reply-draft.md).
 
 Clicking the candidate's **Tab** and pressing keyboard **Tab** both only accept into the input. The native Send button is the sole sending action. Editing hides a same-source cached candidate; clearing input restores it with a fresh revision-guarded insertion span and **no new model request**. New source/session/editor identity, explicit regeneration or relevant lifecycle changes invalidate it. Candidates require review and cannot grant authority for sensitive operations.
 
-Calls are bounded to 1024 output tokens (or the model's lower limit) and 30 seconds, with no tools. Each session allows one in-flight draft; at most four are concurrent. Automatic successes/failures are deduplicated for the latest 500 session/source pairs in Host memory; restart is not durable deduplication. No automatic retry loop. A dispatched call may remain billable after closing automation or editing input. **Independent draft-call cost is not included in conversation usage/cost totals**, although it may appear on the provider invoice. Enabled request auditing may capture this independent call.
+Calls are bounded to 1024 output tokens (or the model's lower limit) and a 30-second local overall deadline, with no tools. In dev.14 each phase can end earlier; see [the timeout diagnostics](reply-draft.md). Each session allows one in-flight draft; at most four are concurrent. Automatic successes/failures are deduplicated for the latest 500 session/source pairs in Host memory; restart is not durable deduplication. No automatic retry loop. A dispatched call may remain billable after closing automation or editing input. **Independent draft-call cost is not included in conversation usage/cost totals**, although it may appear on the provider invoice. Enabled request auditing may capture this independent call.
 
 ## Timing
 
@@ -83,7 +83,7 @@ Status costs include `components[currency]` with `input`, `output`, `cacheRead` 
 Built-ins:
 
 - `dsh-original`: removes this plugin's identity and client-hint overrides.
-- `coding-assistant`: applies the generic coding identity and neutral client hints.
+- `coding-assistant`: applies the generic coding identity and neutral client hints. In dev.14 it also removes a known stock model-name opener, without changing tool rules or custom personas.
 
 Custom schema:
 

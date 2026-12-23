@@ -1,19 +1,18 @@
 # 后续计划 / Roadmap
 
-状态核对：2026-11-05。此页区分已实现未发布、已确定未完成与仅供选择的建议；不是自动执行授权。
+状态核对：2026-12-23。此页区分已发布、开发版已核验、待验收与暂缓；不是自动执行授权。
 
-## 1.7.1 独立工作台候选（未发布）
+## 1.8.0-dev.14 独立工作台（本机已安装，未正式发布）
 
-- [x] 修复请求耗时选样和缺值状态；自动候选可弃权，并按验收约定与当前任务证据决定是否建议「通过」。Tab 只填入；跨会话文风偏好默认关闭。
-- [ ] 在实际页面验收：新旧会话的耗时弹窗、等待首段到进行中的切换、Tab／鼠标／输入法，以及真实草稿模型的候选时机和措辞。离线测试和 Host 加载不等于这些场景已通过。
-- [ ] 若决定对外发布，先确认这一版的实际交互与可回退性，再另行发布 npm／GitHub Release 和更新市场索引。仓库分支同步不等于发布。
-- [ ] Suite 单独推进：冻结一个便携安装包，完成隔离冷安装、三个模块共载、配置和数据连续性、重启与回退；不基于本次独立工作台更新卸载现有模块。
+- [x] 开发版可建议同意、测试结果和执行决定，但只填不发。通用提示词识别并移除内置型号开场句；草稿默认约 3,000 个估算 token，分阶段诊断超时。375 项离线测试通过；另有 100 个合成对话、380 次固定输出检查零失败。本机 DSH `0.3.0-rc.4` 已核验 Host/Client 加载及 19 个安装文件与批准的包一致，保留 dev.13 回退包。
+- [ ] **优先做实际桌面回归**：同渠道同档位切模后读回、原档位不支持时的回退；新旧会话的耗时弹窗；Tab／鼠标／输入法与附件；观察真实草稿的时机、措辞和超时是否复发。当前只确认滑块入口和离线能力判断，未证明原生模型菜单卸载后仍能保档。真实草稿验证复用日常请求，不额外刷付费调用。
+- [ ] **正式发布前独立验收**：确定发布版本、隔离 profile 冷安装和回退、CI 与包差异，再另行决定 npm／GitHub Release／市场更新。源码同步不是发布。
 
 ## 已发布1.7.0
 
 - [x] npm1.7.0／latest、GitHub v1.7.0发布及精确下载包校验通过，153项回归、Node22／24 CI通过；正式包已在全新隔离rc.5 profile安装启动验证。
 - [x] 当前发布包含上下文回复候选、独立Luna／low模型选择、默认自动5秒、0–60秒开关设置、鼠标／键盘Tab只采纳、编辑隐藏删空恢复及本轮＋累计运行时间。
-- [ ] 市场更新PR [12218](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/12218)待合并与索引刷新，最新观测仍返回1.6.0。可直接按包名安装1.7.0。完整核验见[发布记录](RELEASE-1.7.0.md)。
+- [x] 市场更新 PR [12218](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/12218) 已合并；2026-12-23 核对[公开安装索引](https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json)和 npm `latest` 均为 `1.7.0`。完整核验见[发布记录](RELEASE-1.7.0.md)。
 
 
 ## 已发布 1.6.0
@@ -61,10 +60,10 @@
 
 ## 当前收敛顺序
 
-1. **市场收尾**：PR12218的check／Submission gate已通过，仍待审核合并；当前配置索引仍1.6.0。不重复催审、不切换日常本地插件。
-2. **Suite整合缺口**：已实现正式Suite上下文组件配置页，并在实际安装包下通过非默认读取、取消、保存、重开、重启及恢复独立安装后读回；17候选测试／153主检查。见[配置验收](experiments/atelier-suite/CONTEXT-CONFIG-TEST.md)。仍需修原dsh-context洞察页设置按钮、完整Client偏好消费、非默认模型配置／浏览器记忆、热卸载与完整功能矩阵，不等于真实日常可卸载。见[配置身份阻断](experiments/atelier-suite/CONFIG-IDENTITY.md)。
-3. **回复建议质量与边界**：已发布且用户验收；完整IME／附件／物理鼠标矩阵及真实模型候选质量仍需后续反馈，不冒充全部实测。
-4. **会话删除／Saturn**：删除待受支持Host生命周期接口；Saturn仍暂缓，不用桌面自动化绕过删除或权限限制。
+1. **独立工作台验收**：先用本机 dev.14 核对切模档位和候选交互，再考虑公开发布。不影响已发布的 1.7.0。
+2. **Suite 单独推进**：先冻结便携候选包，再做隔离冷安装、三模块共载、非默认配置和数据连续性、热卸载／重启／回退及完整实用验收。已有[配置验收](experiments/atelier-suite/CONTEXT-CONFIG-TEST.md)，不能代替整套验收；独立工作台更新不触发 Suite 切换或卸载原插件，BrowserSkill 保持独立。
+3. **渠道映射与缓存**：按实际需要核实内部型号映射与已发生请求的缓存观测，不要求重复提供价表，不以额外付费请求刷指标。
+4. **会话删除／Saturn**：删除先确认现行 Host 是否已提供受支持的生命周期接口；Saturn 仍暂缓，不用桌面自动化绕过删除或权限限制。
 
 ## 新候选：agent-desktop（仅研究／规划）
 
@@ -83,4 +82,4 @@
 
 ## English summary
 
-Version1.7.0 is published on npm/latest and GitHub with byte-identical reviewed artifacts and Node22/24 CI. Marketplace updatePR12218 is submitted but still pending; the configured index currently shows1.6.0. See RELEASE-1.7.0.md. Suite consolidation, permanent deletion and Saturn production activation remain incomplete/deferred; BrowserSkill stays independent.
+The public release remains 1.7.0 on npm, GitHub and the verified marketplace index. Standalone dev.14 is installed and checked locally, not publicly released. Real model-switch carryover, composer interaction and draft quality remain to be verified. Suite acceptance, permanent deletion and Saturn production activation are separate pending or deferred tracks; BrowserSkill stays independent.

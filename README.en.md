@@ -81,19 +81,21 @@ Install the resulting absolute directory with DSH Plugin Manager. Do not hand-ed
 
 ## Reply candidates and automatic calls
 
+> This workbench branch is `1.8.0-dev.14`, checked locally on Windows Desktop with DSH `0.3.0-rc.4`. Its manifest admits `0.3.0-rc.2 || ^0.3.0-rc.3`. The development behavior below does not change the public `1.7.0` install or compatibility instructions. See the [roadmap](ROADMAP.md) for pending verification.
+
 - Auto-generation defaults to **ON, 5 seconds**, rather than waiting for the first manual click. Suggestions exposes the switch, integer **0–60 second** delay and a dedicated model picker. Zero schedules immediately when eligible; it does not disable automation.
 - The default recommends available Luna routes, preferring exact `gpt-6-luna`; choose another registered provider/model if wanted. The model must support `low`, which is low reasoning, **not thinking off**. Conversation model/effort is not changed. No available Luna produces an informative selection error, not a guessed route or silent source-model fallback.
-- The request carries up to **6 recent user turns / 12 user-assistant text rows / 24,000 text characters**, with explicit truncation. System/developer prompts, reasoning, tool results and non-text attachments are excluded. Sensitive information already written in dialogue text can still reach the selected provider; this is not additional redaction.
+- The development build selects whole rows from at most **6 recent user turns / 12 user-assistant text rows**. Its usual data budget is 3,000 estimated tokens, rising to at most 8,000 for required context. System/developer prompts, reasoning, tool results and non-text attachments are excluded. Private information in dialogue can still reach the selected provider.
 - Candidates are lighter text, not the actual draft. **Clicking Tab and pressing Tab have the same accept-only behavior**; send afterward with the native Send button. No auto-send. Editing hides and retains the same-source candidate; clearing restores it without a new generation call. New dialogue, session changes or regeneration invalidate stale candidates.
 - Host memory allows one automatic attempt per assistant source, including failures, for the latest 500 session/source pairs. Restart does not guarantee deduplication; manual retries can incur another fee.
-- **Independent draft-call cost is excluded from conversation totals**, although the provider may bill it. Disabling automation cannot reverse an already dispatched call. Review candidates yourself; destructive, payment, external-send, permission and production actions retain confirmation limits.
+- **Independent draft-call cost is excluded from conversation totals**, although the provider may bill it. Disabling automation cannot reverse an already dispatched call. Drafts can say “Yes, deploy it” or “My test passed”; showing or inserting them does not execute anything, grant authority, or record a result. The Suggestions panel reports timeout stage and distinguishes the local deadline from a timeout reported by the model call chain.
 
 See [reply-candidate details](docs/reply-draft.md) for behavior and verification limits.
 
 ### Prompt presets
 
 - **DSH original:** removes this plugin's overrides and restores the current DSH/model/preset/plugin assembly, not a frozen prompt snapshot.
-- **Generic coding assistant:** `You are a helpful AI coding assistant.` plus neutral built-in client guidance. Tool and permission rules remain.
+- **Generic coding assistant:** `You are a helpful AI coding assistant.` plus neutral built-in client guidance. In dev.14, this also removes the recognized stock model-name opener, while preserving other stock guidance, custom personas, and tool and permission rules.
 - **Custom:** edit the identity/extra instructions, name and add an entry, then save. Built-ins cannot be deleted.
 
 Identity reduction only changes known fixed identity/context contributions. History, tool definitions, permission text, protocol details and headers may still reveal the client. Sandbox/approval instructions are not removed.
