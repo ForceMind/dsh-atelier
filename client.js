@@ -718,6 +718,50 @@ window.__ModuleLoader__.load({
       });
     }
 
+    // Track native submissions, not arbitrary catalog changes. The dock outlives
+    // the menu; a confirmed target is checked again immediately before writing.
+    function watchEffortCarry(directory,generation,allowed=()=>true){
+      let attempt=null,queued=null,previous=null,stopped=false,operation;
+      const sameRoute=(a,b)=>!!a&&!!b&&a.provider===b.provider&&a.model===b.model;
+      const same=(a,b)=>sameRoute(a,b)&&(a.reasoningEffort??null)===(b.reasoningEffort??null);
+      function permitted(){try{return allowed();}catch{return false;}}
+      const invalidate=()=>{attempt=queued=previous=null;operation?.abort();};
+      function observe(){
+        const gen=generation.getSnapshot(),s=directory.store.getSnapshot();
+        if(stopped||!gen||!permitted()){invalidate();return;}
+        if(s.status==='selecting'&&s.pending){
+          queued=null;
+          if(operation||attempt&&same(s.pending,attempt.to))return;
+          const from=s.current,to=s.pending,id=from?.reasoningEffort;
+          const target=effortView({...s,status:'ready',pending:null,routable:true,current:to});
+          attempt=previous?.gen===gen&&same(from,previous.selection)&&s.routable===true&&from.provider===to.provider&&!sameRoute(from,to)&&id&&id!=='off'&&id!==target.currentId&&target.levels?.some(level=>level.id===id)&&
+            (to.reasoningEffort==null||to.reasoningEffort===target.defaultId)
+            ?{from:{...from},to:{...to},id,gen,until:Date.now()+5000}:null;
+          return;
+        }
+        const view=effortView(s);
+        previous=view.state==='ready'?{gen,selection:{...s.current}}:null;
+        if(queued&&(queued.gen!==gen||view.key!==queued.key))queued=null;
+        if(!attempt)return;
+        if(s.status!=='ready'||s.pending||attempt.gen!==gen||Date.now()>attempt.until){attempt=null;return;}
+        // rc.4 can clear pending before the saved selection reaches this store.
+        if(same(s.current,attempt.from))return;
+        const {to,id}=attempt;attempt=null;
+        if(!same(s.current,to)||view.state!=='ready'||!view.levels.some(level=>level.id===id))return;
+        const ticket=queued={key:view.key,gen};
+        queueMicrotask(()=>{
+          if(queued!==ticket)return;
+          queued=null;
+          if(stopped||generation.getSnapshot()!==gen||!permitted()||effortView(directory.store.getSnapshot()).key!==view.key)return;
+          const controller=new AbortController();operation=controller;
+          void commitEffort(directory,view.key,id,false,{signal:controller.signal}).catch(()=>false).finally(()=>{if(operation===controller)operation=null;});
+        });
+      }
+      const offGeneration=generation.subscribe(invalidate),offStore=directory.store.subscribe(observe);
+      observe();
+      return()=>{stopped=true;invalidate();offStore();offGeneration();};
+    }
+
     function flightStop(x,left,width,n){
       if(![x,left,width].every(Number.isFinite)||width<=0||!Number.isInteger(n)||n<1)return -1;
       return Math.min(n-1,Math.max(0,Math.floor((x-left)/width*n)));
@@ -771,6 +815,18 @@ window.__ModuleLoader__.load({
       @media(max-width:350px){.atelier-flight .af-effort-knob{scale:.75}}
       @media(forced-colors:active){.atelier-flight .af-stop{background:CanvasText}}
       ${flightMenuCSS()}`;
+      function Carry(p){
+        const available=p.useSession(s=>s?.openState==='open'&&!s.running&&!s.removed&&!s.subagent);
+        React.useEffect(()=>{
+          if(!available)return;
+          try{
+            if(ctx.sessions.subagentAddress(p.sessionId))return;
+            const directory=ctx.modelDirectories.directoryFor(p.sessionId);
+            return watchEffortCarry(directory,ctx.connection.generation,()=>ctx.modelDirectories.directoryFor(p.sessionId)===directory);
+          }catch{return;}
+        },[p.sessionId,available]);
+        return null;
+      }
       function Pane(p){
         const zh=useLanguage();let directory,child;
         try{directory=ctx.modelDirectories.directoryFor(p.sessionId);child=ctx.sessions.subagentAddress(p.sessionId);}catch{directory=null;}
@@ -782,7 +838,7 @@ window.__ModuleLoader__.load({
         const subscribe=React.useCallback(fn=>d.store.subscribe(fn),[d]);
         const state=React.useSyncExternalStore(subscribe,()=>d.store.getSnapshot());
         const snapshotView=effortView(state),[draft,setDraft]=React.useState(null);
-        const mounted=React.useRef(false),writing=React.useRef(null),slider=React.useRef(null),drag=React.useRef(null),routeRef=React.useRef(null),preserveRef=React.useRef(null);
+        const mounted=React.useRef(false),writing=React.useRef(null),slider=React.useRef(null),drag=React.useRef(null);
         const [working,setWorking]=React.useState(false),[notice,setNotice]=React.useState(''),[hover,setHover]=React.useState(-1);
         // Removing or disabling the focused button while the directory saves would
         // close the menu before we can verify the projection and record memory.
@@ -795,15 +851,6 @@ window.__ModuleLoader__.load({
         },[d]);
         React.useEffect(()=>{setNotice('');},[d,v.provider,v.model]);
         React.useLayoutEffect(()=>{drag.current=null;setDraft(null);setHover(-1);},[v.key,d,p.locked]);
-        // Native model selection can write the new model with its catalog default
-        // and drop the current session effort. Preserve only a level the new model
-        // explicitly advertises; never invent or copy a level across capabilities.
-        React.useEffect(()=>{
-          const previous=routeRef.current;
-          routeRef.current=v.state==='ready'?{provider:v.provider,model:v.model,explicit:v.explicit,currentId:v.currentId}:previous;
-          if(!previous||v.state!=='ready'||previous.provider!==v.provider||previous.model===v.model||!previous.explicit||!previous.currentId||!v.levels.some(x=>x.id===previous.currentId)||v.currentId===previous.currentId||preserveRef.current===v.key)return;
-          preserveRef.current=v.key;void apply(previous.currentId);
-        },[v.key,v.state,v.provider,v.model,v.explicit,v.currentId,v.levels]);
         const box=(...children)=>h('div',{className:'atelier-flight',role:'group','aria-label':title(zh),'data-ready':v.state==='ready'?'':undefined},h('style',null,css),...children);
         // The root menu owns directory loading and retry, including after reconnect.
         if(v.state==='error')return null;
@@ -870,6 +917,7 @@ window.__ModuleLoader__.load({
           notice&&h('small',{role:'status'},notice));
       }
       ctx.slots.inject('conversation.input.model.options',()=>ctx.slots.register({name:'conversation.input.model.options',id:key,order:-25},Pane));
+      ctx.slots.inject('conversation.composer.dock',()=>ctx.slots.register({name:'conversation.composer.dock',id:'atelier-native-effort-carry',order:-30},Carry));
     }
 
     // Additive navigation only: each feature retains its own lifecycle and storage.
@@ -1322,7 +1370,7 @@ window.__ModuleLoader__.load({
           let stopped=false;let pollTimer;let lastReport=0;
           activity=installChatActivity(ctx.locale,{onDiagnostic:value=>{
             if(stopped||Date.now()-lastReport<5000)return;lastReport=Date.now();
-            call('client-report',{runtime:{...value,build:'atelier-1.8.0-dev.14'}}).catch(error=>console.error('[atelier] client diagnostic:',error));
+            call('client-report',{runtime:{...value,build:'atelier-1.8.0-dev.16'}}).catch(error=>console.error('[atelier] client diagnostic:',error));
           }});
           async function refreshDisplay(){
             try{const display=await call('display');if(!stopped){activity.configure(display);updateSidebar(display);}}catch(error){console.error('[atelier] display settings:',error);}
@@ -1342,7 +1390,7 @@ window.__ModuleLoader__.load({
           const[stop,setStop]=React.useState(null);const hotRef=React.useRef(new Set());hotRef.current=new Set(options.snap?Object.values(summaries??{}).filter(row=>sessionRecency(row,now).hot).map(row=>row.id):[]);
           React.useEffect(()=>observeRecentStops(document,()=>hotRef.current,setStop),[]);
           const result=React.useMemo(()=>recentSessionStyles(Object.values(summaries??{}),now,options,stop),[summaries,now,options,stop]);
-          React.useEffect(()=>{call('client-report',{runtime:{build:'atelier-1.8.0-dev.14',sidebar:{recent:result.recent,hot:result.hot,marks:options.marks,snap:options.snap,mode:result.mode}}}).catch(error=>console.error('[atelier] sidebar diagnostic:',error));},[result.recent,result.hot,options]);
+          React.useEffect(()=>{call('client-report',{runtime:{build:'atelier-1.8.0-dev.16',sidebar:{recent:result.recent,hot:result.hot,marks:options.marks,snap:options.snap,mode:result.mode}}}).catch(error=>console.error('[atelier] sidebar diagnostic:',error));},[result.recent,result.hot,options]);
           return h('style',{'data-atelier-sidebar':'recent-v1'},result.css);
         }
         function ActivityMonitor(props){
@@ -1448,7 +1496,7 @@ window.__ModuleLoader__.load({
           React.useEffect(()=>{setOpened(null);},[props.sessionId]);
           const clickable=kind=>({onClick:openDetails(kind),expanded:opened?.kind===kind,controls:popoverId});
           React.useEffect(()=>{
-            call('client-report',{runtime:{build:'atelier-1.8.0-dev.14',footer:{mode:'metrics-only',iconCount:8,speed:speed?.label??'—',family:modelFamily(model),model,input:compactNumber(usage.inputTokens),output:compactNumber(usage.outputTokens),cache:compactNumber(usage.cacheReadTokens),elapsed:compactDuration(elapsed),cost:costs,animation:modelFamily(model)==='gpt'?'orbital':'model-icon',clickable:true,popoverKind:opened?.kind??'',popoverNative:typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype.showPopover==='function'}}}).catch(error=>console.error('[atelier] footer diagnostic:',error));
+            call('client-report',{runtime:{build:'atelier-1.8.0-dev.16',footer:{mode:'metrics-only',iconCount:8,speed:speed?.label??'—',family:modelFamily(model),model,input:compactNumber(usage.inputTokens),output:compactNumber(usage.outputTokens),cache:compactNumber(usage.cacheReadTokens),elapsed:compactDuration(elapsed),cost:costs,animation:modelFamily(model)==='gpt'?'orbital':'model-icon',clickable:true,popoverKind:opened?.kind??'',popoverNative:typeof HTMLElement!=='undefined'&&typeof HTMLElement.prototype.showPopover==='function'}}}).catch(error=>console.error('[atelier] footer diagnostic:',error));
           },[model,usage.inputTokens,usage.outputTokens,usage.cacheReadTokens,running,costs,speed?.label,opened?.kind]);
           return h('div',{className:'atelier atelier-dock','data-atelier-footer':'metrics-only','data-model-family':modelFamily(model)},
             h('button',{type:'button',className:'atelier-cell model','data-metric-tip':`${t('model')}: ${model}`,'aria-label':`${t('model')}: ${model}, ${provider}`,'aria-haspopup':'dialog','aria-expanded':opened?.kind==='model','aria-controls':opened?.kind==='model'?popoverId:undefined,onClick:openDetails('model')},h(ModelGlyph,{model,running}),h('span',{className:'atelier-value'},model),h('span',{className:'atelier-provider'},provider)),
@@ -1679,7 +1727,7 @@ window.__ModuleLoader__.load({
         function GlobalSettings(){return h('div',{className:'atelier atelier-page'},h('style',null,css),h('h2',null,translate('settings')),h(Settings));}
         installModelSettings(ctx,React,call);
         installReasoningAppearance(ctx,React);
-        ctx.inject(['modelDirectories','sessions'],scope=>installNativeEffort(scope,React));
+         ctx.inject(['modelDirectories','sessions'],scope=>installNativeEffort(scope,React));
         installIntegrationHub(ctx,React);
         installReplyDraft(ctx,React,call);
         ctx.slots.inject('settings.section',()=>ctx.slots.register({name:'settings.section',id:'atelier-global',order:25,label:()=>translate('title')},GlobalSettings));

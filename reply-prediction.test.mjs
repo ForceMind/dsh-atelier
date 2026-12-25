@@ -39,6 +39,18 @@ test('sensitive approval remains a candidate because it is never auto-sent',()=>
  const result=predictReply(c,'可以，部署。');
  assert.equal(result.kind,'candidate');assert.equal(result.candidate.intent,'free');assert.equal(result.candidate.text,'可以，部署。');
 });
+test('bare continue is not shown without a concrete object',()=>{
+   assert.match(PREDICTION_PROMPT,/在短句中点名/);
+   const ambiguous=make('整理计划','方案 A 和方案 B 各有取舍，请决定下一步。');
+   const specific=make('整理模型设置','模型设置方案已准备，是否继续模型设置？');
+   for(const automatic of [true,false]){
+     for(const text of ['继续','好的，继续。','那就继续吧','下一步','Please continue.']){
+       assert.equal(predictReply(ambiguous,text,{automatic}).kind,'none',text);
+       assert.equal(predictReply(specific,JSON.stringify({text}),{automatic}).kind,'none',text);
+     }
+     for(const text of ['继续模型设置','可以。'])assert.equal(predictReply(specific,text,{automatic}).candidate.text,text);
+   }
+});
 test('legacy evidence protocol still checks provenance',()=>{
   const u='设计导出方案',a='导出方案已准备好，是否开始？',c=make(u,a);
   const raw={kind:'candidate',intent:'plan',target:'导出',text:'可以，执行。',userId:1,userQuote:u,assistantId:2,assistantQuote:a};

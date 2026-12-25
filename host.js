@@ -404,7 +404,7 @@ export async function apply(ctx, config) {
         const identity = assembly.sections.find(section=>section.name==='harness:identity');
         const extra = assembly.sections.find(section=>section.name==='atelier:instructions');
         const client = ctx.clientModules.graph().entries.find(entry=>entry.id==='dsh-atelier-plugin')??null;
-        return {build:'atelier-1.8.0-dev.14',sessionId,registration:promptState.get(sessionId)??null,
+        return {build:'atelier-1.8.0-dev.16',sessionId,registration:promptState.get(sessionId)??null,
           sections:assembly.sections.map(section=>({name:section.name,chars:section.text.length})),
           identity:identity?.text??null,identityMatches:!settings.identityEnabled||identity?.text===settings.identityText,
           personaHasModelTemplate:/\{\{model\}\}/u.test(assembly.sections.find(section=>section.name==='deployment:persona-prefix')?.text??''),
@@ -446,7 +446,7 @@ export async function apply(ctx, config) {
         const state = promptState.get(sessionId);
         const graphEntry = ctx.clientModules.graph().entries.find(entry=>entry.id==='dsh-atelier-plugin');
         const conversationRows=recentRequests.filter(r=>r.purpose==null||r.purpose==='conversation');
-        return {build:'atelier-1.8.0-dev.14',stats,cost:costOf(stats),cache:cacheWindow(conversationRows),live,last:last ? summarize(last) : null,lastCompleted:lastCompleted?summarize(lastCompleted):null,speed:speedRecord?{...outputThroughput(speedRecord),requestId:speedRecord.id,provider:speedRecord.provider,model:speedRecord.model,endedAt:speedRecord.endedAt,scope:'latest-completed-conversation-request'}:null,thought:thoughtRecord?summarize(thoughtRecord):null,storageError,revision,
+        return {build:'atelier-1.8.0-dev.16',stats,cost:costOf(stats),cache:cacheWindow(conversationRows),live,last:last ? summarize(last) : null,lastCompleted:lastCompleted?summarize(lastCompleted):null,speed:speedRecord?{...outputThroughput(speedRecord),requestId:speedRecord.id,provider:speedRecord.provider,model:speedRecord.model,endedAt:speedRecord.endedAt,scope:'latest-completed-conversation-request'}:null,thought:thoughtRecord?summarize(thoughtRecord):null,storageError,revision,
           prompt:{...state,warnings:promptWarnings.get(sessionId)??[]},
           client:graphEntry??null,
           display:{phrases:settings.phrases,rotationSeconds:settings.rotationSeconds,captureEnabled:settings.captureEnabled,chatDynamicLabels:settings.chatDynamicLabels,replyDraftAuto:settings.replyDraftAuto,replyDraftDelaySeconds:settings.replyDraftDelaySeconds}};

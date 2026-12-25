@@ -4,6 +4,8 @@ All notable public-release changes are documented here. Versions follow Semantic
 
 ## [Unreleased] — standalone workbench
 
+- dev.16: ask the draft model to name the next task instead of suggesting a bare “continue”; discard generic fallback text without retrying. Carry supported effort only after a matching native same-provider switch completes, through a composer-dock watcher that discards queued carryover on newer choices or reconnect. Desktop readback still needs verification.
+- dev.15: local candidate superseded before installation.
 - dev.14: omit the stock model-name opener in the generic identity preset. Preserve custom personas and the original preset. Reduce the normal reply-context budget and distinguish local request-phase deadlines from timeouts reported by the model call chain.
 
 - dev.13: allow approval, observation and test-result wording in editable candidates without sending or granting authority. Try to carry a supported, explicit effort across same-provider model switches; real menu-lifecycle readback is still pending.

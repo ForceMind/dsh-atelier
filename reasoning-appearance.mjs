@@ -111,6 +111,50 @@ export async function commitEffort(directory,expected,id,locked,{signal,timeout=
   });
 }
 
+// Track native submissions, not arbitrary catalog changes. The dock outlives
+// the menu; a confirmed target is checked again immediately before writing.
+export function watchEffortCarry(directory,generation,allowed=()=>true){
+  let attempt=null,queued=null,previous=null,stopped=false,operation;
+  const sameRoute=(a,b)=>!!a&&!!b&&a.provider===b.provider&&a.model===b.model;
+  const same=(a,b)=>sameRoute(a,b)&&(a.reasoningEffort??null)===(b.reasoningEffort??null);
+  function permitted(){try{return allowed();}catch{return false;}}
+  const invalidate=()=>{attempt=queued=previous=null;operation?.abort();};
+  function observe(){
+    const gen=generation.getSnapshot(),s=directory.store.getSnapshot();
+    if(stopped||!gen||!permitted()){invalidate();return;}
+    if(s.status==='selecting'&&s.pending){
+      queued=null;
+      if(operation||attempt&&same(s.pending,attempt.to))return;
+      const from=s.current,to=s.pending,id=from?.reasoningEffort;
+      const target=effortView({...s,status:'ready',pending:null,routable:true,current:to});
+      attempt=previous?.gen===gen&&same(from,previous.selection)&&s.routable===true&&from.provider===to.provider&&!sameRoute(from,to)&&id&&id!=='off'&&id!==target.currentId&&target.levels?.some(level=>level.id===id)&&
+        (to.reasoningEffort==null||to.reasoningEffort===target.defaultId)
+        ?{from:{...from},to:{...to},id,gen,until:Date.now()+5000}:null;
+      return;
+    }
+    const view=effortView(s);
+    previous=view.state==='ready'?{gen,selection:{...s.current}}:null;
+    if(queued&&(queued.gen!==gen||view.key!==queued.key))queued=null;
+    if(!attempt)return;
+    if(s.status!=='ready'||s.pending||attempt.gen!==gen||Date.now()>attempt.until){attempt=null;return;}
+    // rc.4 can clear pending before the saved selection reaches this store.
+    if(same(s.current,attempt.from))return;
+    const {to,id}=attempt;attempt=null;
+    if(!same(s.current,to)||view.state!=='ready'||!view.levels.some(level=>level.id===id))return;
+    const ticket=queued={key:view.key,gen};
+    queueMicrotask(()=>{
+      if(queued!==ticket)return;
+      queued=null;
+      if(stopped||generation.getSnapshot()!==gen||!permitted()||effortView(directory.store.getSnapshot()).key!==view.key)return;
+      const controller=new AbortController();operation=controller;
+      void commitEffort(directory,view.key,id,false,{signal:controller.signal}).catch(()=>false).finally(()=>{if(operation===controller)operation=null;});
+    });
+  }
+  const offGeneration=generation.subscribe(invalidate),offStore=directory.store.subscribe(observe);
+  observe();
+  return()=>{stopped=true;invalidate();offStore();offGeneration();};
+}
+
 export function flightStop(x,left,width,n){
   if(![x,left,width].every(Number.isFinite)||width<=0||!Number.isInteger(n)||n<1)return -1;
   return Math.min(n-1,Math.max(0,Math.floor((x-left)/width*n)));
@@ -164,6 +208,18 @@ export function installNativeEffort(ctx,React){
   @media(max-width:350px){.atelier-flight .af-effort-knob{scale:.75}}
   @media(forced-colors:active){.atelier-flight .af-stop{background:CanvasText}}
   ${flightMenuCSS()}`;
+  function Carry(p){
+    const available=p.useSession(s=>s?.openState==='open'&&!s.running&&!s.removed&&!s.subagent);
+    React.useEffect(()=>{
+      if(!available)return;
+      try{
+        if(ctx.sessions.subagentAddress(p.sessionId))return;
+        const directory=ctx.modelDirectories.directoryFor(p.sessionId);
+        return watchEffortCarry(directory,ctx.connection.generation,()=>ctx.modelDirectories.directoryFor(p.sessionId)===directory);
+      }catch{return;}
+    },[p.sessionId,available]);
+    return null;
+  }
   function Pane(p){
     const zh=useLanguage();let directory,child;
     try{directory=ctx.modelDirectories.directoryFor(p.sessionId);child=ctx.sessions.subagentAddress(p.sessionId);}catch{directory=null;}
@@ -175,7 +231,7 @@ export function installNativeEffort(ctx,React){
     const subscribe=React.useCallback(fn=>d.store.subscribe(fn),[d]);
     const state=React.useSyncExternalStore(subscribe,()=>d.store.getSnapshot());
     const snapshotView=effortView(state),[draft,setDraft]=React.useState(null);
-    const mounted=React.useRef(false),writing=React.useRef(null),slider=React.useRef(null),drag=React.useRef(null),routeRef=React.useRef(null),preserveRef=React.useRef(null);
+    const mounted=React.useRef(false),writing=React.useRef(null),slider=React.useRef(null),drag=React.useRef(null);
     const [working,setWorking]=React.useState(false),[notice,setNotice]=React.useState(''),[hover,setHover]=React.useState(-1);
     // Removing or disabling the focused button while the directory saves would
     // close the menu before we can verify the projection and record memory.
@@ -188,15 +244,6 @@ export function installNativeEffort(ctx,React){
     },[d]);
     React.useEffect(()=>{setNotice('');},[d,v.provider,v.model]);
     React.useLayoutEffect(()=>{drag.current=null;setDraft(null);setHover(-1);},[v.key,d,p.locked]);
-    // Native model selection can write the new model with its catalog default
-    // and drop the current session effort. Preserve only a level the new model
-    // explicitly advertises; never invent or copy a level across capabilities.
-    React.useEffect(()=>{
-      const previous=routeRef.current;
-      routeRef.current=v.state==='ready'?{provider:v.provider,model:v.model,explicit:v.explicit,currentId:v.currentId}:previous;
-      if(!previous||v.state!=='ready'||previous.provider!==v.provider||previous.model===v.model||!previous.explicit||!previous.currentId||!v.levels.some(x=>x.id===previous.currentId)||v.currentId===previous.currentId||preserveRef.current===v.key)return;
-      preserveRef.current=v.key;void apply(previous.currentId);
-    },[v.key,v.state,v.provider,v.model,v.explicit,v.currentId,v.levels]);
     const box=(...children)=>h('div',{className:'atelier-flight',role:'group','aria-label':title(zh),'data-ready':v.state==='ready'?'':undefined},h('style',null,css),...children);
     // The root menu owns directory loading and retry, including after reconnect.
     if(v.state==='error')return null;
@@ -263,4 +310,5 @@ export function installNativeEffort(ctx,React){
       notice&&h('small',{role:'status'},notice));
   }
   ctx.slots.inject('conversation.input.model.options',()=>ctx.slots.register({name:'conversation.input.model.options',id:key,order:-25},Pane));
+  ctx.slots.inject('conversation.composer.dock',()=>ctx.slots.register({name:'conversation.composer.dock',id:'atelier-native-effort-carry',order:-30},Carry));
 }

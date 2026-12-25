@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {effortView,commitEffort,installNativeEffort,flightMemory,flightCenter,flightRelease,flightStop,flightMenuCSS} from './reasoning-appearance.mjs';
+import {effortView,commitEffort,watchEffortCarry,installNativeEffort,flightMemory,flightCenter,flightRelease,flightStop,flightMenuCSS} from './reasoning-appearance.mjs';
 import {createModelManager} from './model-manager.mjs';
 import {modelEffortDraft,modelEffortPreviewMatches} from './model-settings-ui.mjs';
 
@@ -36,6 +36,47 @@ test('a model switch preserves an explicit effort only when the new model advert
   assert.equal(previous.explicit,true);assert.ok(effortView(compatible).levels.some(row=>row.id===previous.currentId));
   const incompatible=snapshot('route-a',['low']);incompatible.groups.find(g=>g.id==='route-a').models[0].id='other';incompatible.current={provider:'route-a',model:'other'};
   assert.equal(effortView(incompatible).levels.some(row=>row.id===previous.currentId),false);
+});
+function observable(initial){
+ const listeners=new Set();let state=initial;
+ return {listeners,getSnapshot:()=>state,subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn);},update(next){state=next;for(const fn of [...listeners])fn();}};
+}
+function carryFixture({compatible=true}={}){
+ const initial=snapshot();initial.current.reasoningEffort='high';
+ const models=initial.groups[1].models;
+ models.push({...models[0],id:'second',reasoning:{efforts:models[0].reasoning.efforts.slice(0,compatible?2:1)}});
+ const to={provider:'route-a',model:'second'},store=observable(initial),generation=observable(1),writes=[];
+ const publish=(patch)=>store.update({...store.getSnapshot(),...patch});
+ const d={store,async select(selection){writes.push(selection);publish({status:'selecting',pending:selection});publish({status:'ready',pending:null,current:selection});return {ok:true};}};
+ return {d,generation,writes,to,publish,initial};
+}
+test('carry follows native submit, early settlement, late projection and duplicate notifications',async()=>{
+ const {d,generation,writes,to,publish,initial}=carryFixture();
+ const stop=watchEffortCarry(d,generation);
+ publish({status:'selecting',pending:to});
+ publish({status:'ready',pending:null}); // RPC succeeded; the old projection is still visible.
+ await Promise.resolve();assert.deepEqual(writes,[]);
+ publish({current:to});publish({current:{...to}}); // native syncInputs may notify twice
+ await Promise.resolve();assert.deepEqual(writes,[{...to,reasoningEffort:'high'}]);
+ assert.equal(effortView(d.store.getSnapshot()).currentId,'high');
+ publish({current:initial.current});await Promise.resolve();assert.equal(writes.length,1);
+ stop();assert.equal(d.store.listeners.size,0);assert.equal(generation.listeners.size,0);
+});
+test('carry skips unsupported levels, other channels, reconnects, errors and superseding user choices',async()=>{
+ for(const mode of ['unsupported','other-provider','reconnect','error','manual','unmount','no-submit','mount-mid-switch']){
+   const {d,generation,writes,to,publish}=carryFixture({compatible:mode!=='unsupported'});
+   const target=mode==='other-provider'?{provider:'other',model:'shared'}:to;
+   if(mode==='mount-mid-switch')publish({status:'selecting',pending:target});
+   const stop=watchEffortCarry(d,generation);
+   if(!['no-submit','mount-mid-switch'].includes(mode))publish({status:'selecting',pending:target});
+   if(mode==='error'){publish({status:'error',pending:null});}
+   else {publish({status:'ready',pending:null,current:target});
+     if(mode==='reconnect')generation.update(2);
+     if(mode==='manual')publish({status:'selecting',pending:{...target,reasoningEffort:'low'}});
+     if(mode==='unmount')stop();
+   }
+   await Promise.resolve();assert.deepEqual(writes,[],mode);if(mode!=='unmount')stop();
+ }
 });
 test('DeepSeek off follows the official selector; third-party levels keep their ids',()=>{
   for(const provider of ['deepseek-official','deepseek-account']){
@@ -83,7 +124,7 @@ test('device memory is route-specific, explicit, bounded, removable and never se
 });
 test('one inline root contribution without a duplicate effort pane or replacement selector',()=>{
   const rows=[];installNativeEffort({slots:{inject:(_,fn)=>fn(),register:opts=>rows.push(opts)}},{createElement(){throw Error('unexpected render');}});
-  assert.deepEqual(rows,[{name:'conversation.input.model.options',id:'atelier-native-effort',order:-25}]);
+  assert.deepEqual(rows,[{name:'conversation.input.model.options',id:'atelier-native-effort',order:-25},{name:'conversation.composer.dock',id:'atelier-native-effort-carry',order:-30}]);
 });
 
 test('root-only layout places the track over a shared row without hiding either native control',()=>{

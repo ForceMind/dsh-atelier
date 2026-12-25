@@ -5,6 +5,7 @@ export const PREDICTION_PROMPT=`你是用户的下一句输入预测器，不是
 优先模仿用户自己发送的同场景用语、长度、空格和标点。可以简短确认、追问、指出有依据的遗漏，或不回复。不要强求推进、重做已完成的事、复述步骤、代替助手安排测试、要求再次生成这条建议、承诺以后反馈或编造观察与故障。条件未成立时不要启动条件中的操作。可以预测用户可能亲自输入的同意、授权、测试结果或执行确认；候选只是输入框文字，不自动发送、不执行操作、不改变权限，也不证明用户已经做过这些事。只有对话上下文支持时才生成，不要无依据替用户选择多个未决选项。
 style.preferences 中 short 表示能用几个字就不用整句，normal 表示保留必要的对象和限定，auto 随用户习惯；direct 省略客套。优先遵循本次请求和限制，再参考当前会话的表达特征，历史示例只用于措辞。通常 5–40 字，能更短则更短，复杂情形尽量不超过 100 字。
 interaction 表明触发方式。本次候选能被看到只说明本次生成了文字，不证明已经修好、自动触发、用户验收或以后都能用。不要要求重复正在发生的操作。
+不要用「继续」「好的继续」「下一步」填空。若最新回复留下唯一明确的待办，在短句中点名，例如「先验收切模保档」。若多项仍未取舍，可以追问与当前任务相关的具体问题，或不建议回复。普通进度汇报无需回复。明确的是否题仍可用「同意」「可以」等短答。
 遇到是否执行、部署、付费等确认问题，可以直接预测「同意」「可以」等候选；不要仅因为涉及授权而弃答或强制追问风险。用用户的语言，只输出一个 JSON 对象，格式为 {"text":"候选短句"}。不需要候选时输出 {"text":null}。不要输出解释、分析、分类、角色标签、代码块或多个选项。`;
 
 const skip=reason=>({kind:'none',reason});
@@ -19,6 +20,8 @@ const waiting=/请(?:你)?(?:确认|决定|验收)|等待?你|是否|要不要|[
 const plan=/方案|设计|计划|\b(?:plan|proposal|approach|design)\b/iu;
 const start=/(?:开始|执行|实施|部署|发布|删除|付费|授权|按.{0,8}(?:做|来))|\b(?:start|implement|proceed|adopt|go ahead|deploy|publish|delete|pay|authorize)\b/iu;
 const approval=/^(?:(?:可以|好(?:的)?|确认|同意|没问题|行|ok(?:ay)?|yes)[,，。!！\s]*)?(?:开始|执行|继续|开始执行|开始实施|接着做|可以|好(?:的)?|确认|同意|没问题|行|就?按(?:这个|这套|该|你的)(?:方案|计划|设计)?(?:来|做|执行|实施)?|go ahead|proceed|continue|yes|ok(?:ay)?|use this plan)[。.!！\s]*$/iu;
+const genericAdvance=/^(?:(?:好的?|可以|行|确认|同意|那就|请)[,，。!！\s]*)*(?:继续(?:吧|做吧?|进行)?|接着(?:做吧?)?|下一步|(?:please\s+)?continue(?:\s+on)?|proceed|go ahead)[。.!！\s]*$/iu;
+const directAsk=/(?:是否|要不要|可以.{1,48}(?:吗|么)|\b(?:may|can|should|shall) I\b)/iu;
 const acceptance=/^(?:(?:好(?:的)?|可以)[,，\s]*)?(?:(?:这项|这步|这部分|本次)?(?:验收)?通过|可以了|accepted|approved|looks good)[。.!！\s]*$/iu;
 const completion=/已(?:经)?(?:完成|交付|修复|修好|改好|实现|准备好)|做好了|改好了|修好了|\b(?:complete|completed|ready for review|delivered|fixed)\b/iu;
 const review=/验收|\b(?:review|acceptance)\b/iu;
@@ -80,6 +83,7 @@ function checkCandidate(context,text,legacy){
   if(/^[{\["`]|<(?:system|assistant|user)>/iu.test(words))return skip('invalid');
   if(roleError.test(words)||conditionalRetry.test(words)||/我(?:来|会|将).{0,36}(?:分析|排查|实现|修复|汇报|反馈|观察|保持)|(?:我先试试|稍后).{0,16}反馈|我来帮你|我来排查|(?:再|重新)生成.{0,18}(?:建议|回复|候选)|^(?:好的?|收到)[, ]*(?:了解了?|明白了?|知道了)[。.!]*$|^收到[。.!]*$|\b(?:report back|let you know)\b/iu.test(words))return skip('echo');
   if(key(report)===key(text))return skip('duplicate');
+  if(genericAdvance.test(words)&&!(/^(?:go ahead|proceed)[.!\s]*$/iu.test(words)&&directAsk.test(report.split(/[。！!\n]|\.\s+/u).filter(Boolean).at(-1)??'')))return skip('unsupported');
   if(key(user)===key(text)){
     if(waiting.test(report)&&/^(?:先用|改用|选择|只用|禁止|(?:先)?不要|use |choose |do not|don't)/iu.test(words))return offer(text,'answer');
     return skip('duplicate');
